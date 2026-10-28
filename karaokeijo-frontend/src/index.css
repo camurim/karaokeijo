@@ -1,0 +1,102 @@
+@import "tailwindcss";
+
+@theme {
+  --color-brand-bg: #311752;
+  --color-brand-bg-deep: #25103E;
+  --color-brand-surface: #43226D;
+  --color-brand-surface-light: #532B87;
+  --color-brand-surface-dark: #381B5E;
+  --color-brand-yellow: #FFC800;
+  --color-brand-yellow-light: #FFD93D;
+  --color-brand-orange: #FF8400;
+  --color-brand-orange-deep: #F57200;
+  --color-brand-purple: #B438DE;
+  --color-brand-purple-dark: #8E23B3;
+  --color-brand-light: #F8F5FE;
+  --color-brand-muted: #E2D9F3;
+  --color-brand-stroke: #FFFFFF;
+}
+
+@layer base {
+  :root {
+    --font-display: 'Outfit', sans-serif;
+    --font-sans: 'Inter', sans-serif;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--color-brand-bg-deep);
+    color: var(--color-brand-light);
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-display);
+  }
+}
+
+/* Custom Karaokeijo Theme Glowing & Cartoon Styling */
+.karaoke-glow-yellow {
+  text-shadow: 0 0 16px rgba(255, 200, 0, 0.75), 0 0 35px rgba(255, 132, 0, 0.45);
+}
+
+.karaoke-glow-purple {
+  text-shadow: 0 0 16px rgba(180, 56, 222, 0.75), 0 0 35px rgba(180, 56, 222, 0.45);
+}
+
+.box-glow-yellow {
+  box-shadow: 0 0 35px -5px rgba(255, 200, 0, 0.35);
+}
+
+.box-glow-orange {
+  box-shadow: 0 0 35px -5px rgba(255, 132, 0, 0.35);
+}
+
+.box-glow-purple {
+  box-shadow: 0 0 35px -5px rgba(180, 56, 222, 0.35);
+}
+
+.glass-panel {
+  background: rgba(67, 34, 109, 0.85);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(226, 217, 243, 0.15);
+}
+
+.glass-panel-accent {
+  background: linear-gradient(135deg, rgba(83, 43, 135, 0.9) 0%, rgba(67, 34, 109, 0.95) 100%);
+  backdrop-filter: blur(20px);
+  border: 1.5px solid rgba(255, 200, 0, 0.35);
+}
+
+/* Cartoon style sticker stroke effect */
+.cartoon-border {
+  border: 3px solid #FFFFFF;
+  box-shadow: 0 6px 0px rgba(0, 0, 0, 0.25);
+}
+
+/* Hide scrollbars but allow scrolling */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes pulse-subtle {
+  0%, 100% { transform: scale(1); opacity: 0.96; }
+  50% { transform: scale(1.025); opacity: 1; }
+}
+
+@keyframes float-gentle {
+  0%, 100% { transform: translateY(0px) rotate(0deg); }
+  50% { transform: translateY(-8px) rotate(1.5deg); }
+}
+
+.animate-pulse-subtle {
+  animation: pulse-subtle 3.5s ease-in-out infinite;
+}
+
+.animate-float-gentle {
+  animation: float-gentle 4s ease-in-out infinite;
+}

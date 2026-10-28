@@ -1,0 +1,97 @@
+services:
+  # ==========================================
+  # 1. Storage de Objetos MinIO (S3 Compatível)
+  # ==========================================
+  minio:
+    image: docker.io/elestio/minio:latest
+    container_name: karaokeijo-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"   # API S3
+      - "9001:9001"   # Painel Web MinIO Console
+    volumes:
+      - minio_data:/data
+    networks:
+      - karaokeijo-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Inicializador automático do bucket padrão 'karaokeijo-media'
+  minio-init-bucket:
+    image: docker.io/elestio/minio:latest
+    container_name: karaokeijo-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    networks:
+      - karaokeijo-net
+    entrypoint: >
+      /bin/sh -c "
+      /usr/bin/mc alias set localminio http://minio:9000 minioadmin minioadmin;
+      /usr/bin/mc mb localminio/karaokeijo-media --ignore-existing;
+      /usr/bin/mc anonymous set download localminio/karaokeijo-media;
+      exit 0;
+      "
+
+  # ==========================================
+  # 2. Backend FastAPI (karaokeijo-api)
+  # ==========================================
+  karaokeijo-api:
+    build:
+      context: ./karaokeijo-api
+      dockerfile: Dockerfile
+    container_name: karaokeijo-api
+    restart: unless-stopped
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: sqlite:////app/data/karaokeijo.db
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+      MINIO_BUCKET_NAME: karaokeijo-media
+      MINIO_SECURE: "false"
+      MINIO_REGION: us-east-1
+      MOBILE_BASE_URL: http://localhost:3000/mobile
+      DEBUG: "true"
+    ports:
+      - "8000:8000"
+    volumes:
+      - sqlite_data:/app/data
+    networks:
+      - karaokeijo-net
+
+  # ==========================================
+  # 3. Frontend React SPA (karaokeijo-frontend)
+  # ==========================================
+  karaokeijo-frontend:
+    build:
+      context: ./karaokeijo-frontend
+      dockerfile: Dockerfile
+    container_name: karaokeijo-frontend
+    restart: unless-stopped
+    depends_on:
+      - karaokeijo-api
+    ports:
+      - "3000:80"     # Porta padrão do frontend web
+      - "5173:80"     # Porta alternativa padrão do Vite
+    networks:
+      - karaokeijo-net
+
+networks:
+  karaokeijo-net:
+    driver: bridge
+
+volumes:
+  minio_data:
+    driver: local
+  sqlite_data:
+    driver: local
