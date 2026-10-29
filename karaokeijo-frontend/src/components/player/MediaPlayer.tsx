@@ -28,8 +28,26 @@ export const MediaPlayer: React.FC<MediaPlayerProps> = ({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const youtubePlayerRef = useRef<any>(null);
 
-  const mediaUrl = track.media_url || track.streaming_url || track.media_path_or_url || '';
-  const coverUrl = track.cover_url || track.cover_image_url || '';
+  const normalizeMediaUrl = (url?: string | null) => {
+    if (!url) return '';
+    const raw = url.trim();
+    if (raw.includes('youtube.com') || raw.includes('youtu.be')) return raw;
+    if (raw.includes('karaokeijo-media')) {
+      const parts = raw.split('karaokeijo-media/');
+      if (parts.length > 1) {
+        const sub = parts[parts.length - 1].split('?')[0].replace(/^\/+/, '');
+        return `/karaokeijo-media/${sub}`;
+      }
+    }
+    if (raw.startsWith('http://') || raw.startsWith('https://') || raw.startsWith('data:')) return raw;
+    return `/karaokeijo-media/${raw.replace(/^\/+/, '')}`;
+  };
+
+  const rawMediaUrl = track.media_url || track.streaming_url || track.media_path_or_url || '';
+  const mediaUrl = normalizeMediaUrl(rawMediaUrl);
+  const rawCoverUrl = track.cover_url || track.cover_image_url || '';
+  const coverUrl = normalizeMediaUrl(rawCoverUrl);
+
   const isYouTube =
     track.media_type === 'youtube' ||
     mediaUrl.includes('youtube.com') ||
@@ -50,14 +68,14 @@ export const MediaPlayer: React.FC<MediaPlayerProps> = ({
 
   // Sync play/pause with HTML5 audio
   useEffect(() => {
-    if (audioRef.current) {
+    if (audioRef.current && isAudio) {
       if (isPlaying) {
         audioRef.current.play().catch((e) => console.warn('Audio auto-play blocked:', e));
       } else {
         audioRef.current.pause();
       }
     }
-  }, [isPlaying, isAudio]);
+  }, [isPlaying, isAudio, mediaUrl]);
 
   // Sync play/pause with YouTube player element
   useEffect(() => {
@@ -219,10 +237,24 @@ export const MediaPlayer: React.FC<MediaPlayerProps> = ({
           <audio
             ref={audioRef}
             src={mediaUrl}
+            autoPlay={isPlaying}
             muted={isMuted}
+            playsInline
+            onPlay={() => {
+              if (!isPlaying) onPlayPauseToggle();
+            }}
+            onPause={() => {
+              if (isPlaying) onPlayPauseToggle();
+            }}
             onTimeUpdate={handleHtml5TimeUpdate}
             onEnded={onEnded}
-            onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+            onLoadedMetadata={(e) => {
+              const dur = e.currentTarget.duration;
+              if (dur && !isNaN(dur) && dur > 0) setDuration(dur);
+            }}
+            onError={(e) => {
+              console.error('Audio playback error on URL:', mediaUrl, e);
+            }}
           />
 
           {/* Dynamic Fullscreen Ambient Artwork & Visualizer Background */}
@@ -245,7 +277,11 @@ export const MediaPlayer: React.FC<MediaPlayerProps> = ({
             )}
 
             {/* Floating Album Art Sleeve & Spinning Vinyl Composition */}
-            <div className="relative z-0 flex flex-col items-center justify-center opacity-40 hover:opacity-75 transition-opacity duration-700">
+            <div
+              onClick={onPlayPauseToggle}
+              className="relative z-0 flex flex-col items-center justify-center opacity-60 hover:opacity-100 transition-opacity duration-300 cursor-pointer pointer-events-auto"
+              title="Clique no encarte para pausar ou reproduzir"
+            >
               <div className="relative flex items-center justify-center">
                 {/* Vinyl Record that spins and smoothly emerges from behind sleeve */}
                 <div

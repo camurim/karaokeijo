@@ -14,6 +14,8 @@ import {
   Upload,
   X,
   Edit2,
+  Check,
+  Clock,
 } from 'lucide-react';
 import type { Track, MediaType } from '../../types';
 
@@ -33,7 +35,7 @@ export const TrackManagerSection: React.FC = () => {
   const [searchFilter, setSearchFilter] = useState('');
   const [notification, setNotification] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  // Form State
+  // Form State (New Track)
   const [title, setTitle] = useState('');
   const [artist, setArtist] = useState('');
   const [mediaType, setMediaType] = useState<MediaType>('local_audio');
@@ -49,10 +51,17 @@ export const TrackManagerSection: React.FC = () => {
   const [isUploadingCover, setIsUploadingCover] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Edit Existing Track Cover Modal State
+  // Full Edit Track Modal State
   const [editingTrack, setEditingTrack] = useState<Track | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editArtist, setEditArtist] = useState('');
+  const [editMediaType, setEditMediaType] = useState<MediaType>('local_audio');
+  const [editMediaPathOrUrl, setEditMediaPathOrUrl] = useState('');
   const [editCoverUrl, setEditCoverUrl] = useState('');
-  const [isSavingEditCover, setIsSavingEditCover] = useState(false);
+  const [editLyricsLrc, setEditLyricsLrc] = useState('');
+  const [editDuration, setEditDuration] = useState('');
+  const [isSavingEditTrack, setIsSavingEditTrack] = useState(false);
+  const [isSearchingEditLrc, setIsSearchingEditLrc] = useState(false);
   const [editArtworkResults, setEditArtworkResults] = useState<ArtworkResult[]>([]);
   const [isSearchingEditArtwork, setIsSearchingEditArtwork] = useState(false);
   const editFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -307,46 +316,120 @@ export const TrackManagerSection: React.FC = () => {
     }
   };
 
-  // Open Edit Cover Modal for Existing Track
-  const handleOpenEditCover = (track: Track) => {
+  // Open Full Edit Modal for Existing Track
+  const handleOpenEditTrack = (track: Track) => {
     setEditingTrack(track);
+    setEditTitle(track.title || '');
+    setEditArtist(track.artist || '');
+    setEditMediaType(track.media_type || 'local_audio');
+    setEditMediaPathOrUrl(track.media_path_or_url || track.streaming_url || track.media_url || '');
     setEditCoverUrl(track.cover_url || track.cover_image_url || '');
+    setEditLyricsLrc(track.lyrics_lrc || '');
+    setEditDuration(track.duration ? track.duration.toString() : '');
     setEditArtworkResults([]);
   };
 
-  // Save Updated Cover for Existing Track
-  const handleSaveEditCover = async () => {
-    if (!editingTrack) return;
-    setIsSavingEditCover(true);
-    try {
-      const res = await fetch(`/api/admin/tracks/${editingTrack.id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          cover_image_url: editCoverUrl.trim() || null,
-        }),
+  // Search LRCLIB for lyrics within edit modal
+  const handleAutoSearchEditLrclib = async () => {
+    if (!editTitle.trim() || !editArtist.trim()) {
+      setNotification({
+        type: 'error',
+        message: 'Preencha o Título e o Artista para buscar no LRCLIB.',
       });
+      return;
+    }
 
+    setIsSearchingEditLrc(true);
+    try {
+      const params = new URLSearchParams({
+        title: editTitle.trim(),
+        artist: editArtist.trim(),
+      });
+      const res = await fetch(`/api/admin/lrclib/search?${params.toString()}`);
       if (res.ok) {
-        setNotification({
-          type: 'success',
-          message: `Capa da música "${editingTrack.title}" atualizada com sucesso!`,
-        });
-        setEditingTrack(null);
-        fetchTracks();
+        const data = await res.json();
+        const foundLyrics = data.synced_lyrics || data.plain_lyrics || '';
+        if (foundLyrics) {
+          setEditLyricsLrc(foundLyrics);
+          if (data.duration && !editDuration) {
+            setEditDuration(data.duration.toString());
+          }
+          setNotification({
+            type: 'success',
+            message: `Letra sincronizada encontrada no LRCLIB via ${data.source}!`,
+          });
+        } else {
+          setNotification({
+            type: 'error',
+            message: 'Nenhuma letra encontrada para essa faixa no LRCLIB.',
+          });
+        }
       } else {
         setNotification({
           type: 'error',
-          message: 'Falha ao atualizar capa da música.',
+          message: 'Música não localizada no banco de dados do LRCLIB.',
         });
       }
     } catch (err) {
       setNotification({
         type: 'error',
-        message: 'Erro de conexão ao atualizar capa.',
+        message: 'Falha ao consultar a API do LRCLIB.',
       });
     } finally {
-      setIsSavingEditCover(false);
+      setIsSearchingEditLrc(false);
+    }
+  };
+
+  // Save All Changes for Existing Track
+  const handleSaveEditTrack = async () => {
+    if (!editingTrack) return;
+    if (!editTitle.trim() || !editArtist.trim() || !editMediaPathOrUrl.trim()) {
+      setNotification({
+        type: 'error',
+        message: 'Preencha os campos obrigatórios (Título, Artista e Caminho/URL da mídia).',
+      });
+      return;
+    }
+
+    setIsSavingEditTrack(true);
+    try {
+      const payload = {
+        title: editTitle.trim(),
+        artist: editArtist.trim(),
+        media_type: editMediaType,
+        media_path_or_url: editMediaPathOrUrl.trim(),
+        cover_image_url: editCoverUrl.trim() || null,
+        lyrics_lrc: editLyricsLrc.trim() || null,
+        duration: editDuration ? parseFloat(editDuration) : null,
+      };
+
+      const res = await fetch(`/api/admin/tracks/${editingTrack.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      if (res.ok) {
+        setNotification({
+          type: 'success',
+          message: `Configurações da música "${editTitle}" atualizadas com sucesso!`,
+        });
+        setEditingTrack(null);
+        fetchTracks();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setNotification({
+          type: 'error',
+          message: err.detail || 'Falha ao atualizar música.',
+        });
+      }
+    } catch (err) {
+      setNotification({
+        type: 'error',
+        message: 'Erro de conexão ao atualizar música.',
+      });
+    } finally {
+      setIsSavingEditTrack(false);
     }
   };
 
@@ -642,9 +725,9 @@ export const TrackManagerSection: React.FC = () => {
                     {/* Cover Thumbnail */}
                     <td className="py-3 px-4">
                       <div
-                        onClick={() => handleOpenEditCover(t)}
+                        onClick={() => handleOpenEditTrack(t)}
                         className="w-12 h-12 rounded-xl overflow-hidden bg-brand-bg-deep border border-brand-purple/40 flex items-center justify-center cursor-pointer hover:border-brand-yellow transition-all group relative"
-                        title="Clique para alterar a arte da música"
+                        title="Clique para editar as configurações e arquivos da música"
                       >
                         {t.cover_url || t.cover_image_url ? (
                           <img
@@ -690,17 +773,17 @@ export const TrackManagerSection: React.FC = () => {
                     </td>
 
                     <td className="py-3 px-4 text-right">
-                      <div className="flex items-center justify-end gap-1">
+                      <div className="flex items-center justify-end gap-1.5">
                         <button
-                          onClick={() => handleOpenEditCover(t)}
-                          className="p-2 rounded-xl text-brand-muted hover:text-brand-yellow hover:bg-brand-purple/20 transition-colors cursor-pointer"
-                          title="Alterar imagem de capa / arte"
+                          onClick={() => handleOpenEditTrack(t)}
+                          className="p-2 rounded-xl bg-brand-surface hover:bg-brand-surface-light text-brand-orange border border-brand-purple/40 hover:border-brand-orange/60 transition-colors cursor-pointer"
+                          title="Editar configurações da música"
                         >
-                          <ImageIcon className="w-4 h-4" />
+                          <Edit2 className="w-4 h-4" />
                         </button>
                         <button
                           onClick={() => handleDeleteTrack(t.id)}
-                          className="p-2 rounded-xl text-brand-muted hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
+                          className="p-2 rounded-xl bg-brand-surface hover:bg-red-500/10 text-brand-muted hover:text-red-400 border border-brand-purple/40 hover:border-red-500/40 transition-colors cursor-pointer"
                           title="Excluir música"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -715,15 +798,16 @@ export const TrackManagerSection: React.FC = () => {
         )}
       </div>
 
-      {/* 3. Modal for Editing Track Artwork */}
+      {/* 3. Comprehensive Modal for Editing Track Configuration */}
       {editingTrack && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fade-in">
-          <div className="relative w-full max-w-lg rounded-3xl bg-brand-surface border border-brand-yellow/40 p-6 shadow-2xl flex flex-col gap-4">
+          <div className="relative w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-3xl bg-brand-surface border border-brand-yellow/40 p-6 shadow-2xl flex flex-col gap-5">
+            {/* Modal Header */}
             <div className="flex items-center justify-between pb-3 border-b border-brand-purple/30">
               <div className="flex items-center gap-2.5">
-                <ImageIcon className="w-5 h-5 text-brand-yellow" />
+                <Edit2 className="w-5 h-5 text-brand-yellow" />
                 <h4 className="text-base font-black text-white">
-                  Arte da Música: {editingTrack.title}
+                  Editar Música: {editingTrack.title}
                 </h4>
               </div>
               <button
@@ -734,89 +818,247 @@ export const TrackManagerSection: React.FC = () => {
               </button>
             </div>
 
-            <div className="flex items-center gap-4">
-              <div className="w-20 h-20 rounded-2xl overflow-hidden bg-brand-bg-deep border-2 border-brand-yellow/40 shrink-0 shadow-lg flex items-center justify-center">
-                {editCoverUrl ? (
-                  <img src={editCoverUrl} alt="" className="w-full h-full object-cover" />
-                ) : (
-                  <Music className="w-8 h-8 text-brand-muted/40" />
-                )}
+            {/* Section 1: Title & Artist */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-brand-muted mb-1">
+                  Título da Música *
+                </label>
+                <input
+                  type="text"
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  placeholder="Título da música"
+                  className="w-full px-4 py-2.5 rounded-xl bg-brand-bg-deep border border-brand-purple/40 text-white placeholder-brand-muted/40 text-xs focus:outline-none focus:border-brand-yellow font-bold"
+                />
               </div>
-              <div className="flex-1">
-                <div className="text-sm font-black text-white">{editingTrack.title}</div>
-                <div className="text-xs text-brand-muted">{editingTrack.artist}</div>
-                <div className="text-[11px] text-brand-yellow mt-1">
-                  A arte aparecerá no telão durante a reprodução da faixa e no catálogo.
-                </div>
+
+              <div>
+                <label className="block text-xs font-bold text-brand-muted mb-1">
+                  Artista / Banda *
+                </label>
+                <input
+                  type="text"
+                  value={editArtist}
+                  onChange={(e) => setEditArtist(e.target.value)}
+                  placeholder="Nome do artista"
+                  className="w-full px-4 py-2.5 rounded-xl bg-brand-bg-deep border border-brand-purple/40 text-white placeholder-brand-muted/40 text-xs focus:outline-none focus:border-brand-yellow font-bold"
+                />
               </div>
             </div>
 
-            {/* Quick Actions */}
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleSearchArtwork(editingTrack.title, editingTrack.artist, true)}
-                disabled={isSearchingEditArtwork}
-                className="flex-1 py-2 px-3 rounded-xl bg-brand-surface-light hover:bg-brand-purple/40 border border-brand-yellow/40 text-brand-yellow text-xs font-black flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <Sparkles className={`w-3.5 h-3.5 text-brand-orange ${isSearchingEditArtwork ? 'animate-spin' : ''}`} />
-                <span>Buscar Capa Online</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => editFileInputRef.current?.click()}
-                disabled={isUploadingCover}
-                className="flex-1 py-2 px-3 rounded-xl bg-brand-surface-light hover:bg-brand-surface border border-brand-purple/40 text-brand-muted hover:text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Upload de Arquivo</span>
-              </button>
-              <input
-                type="file"
-                ref={editFileInputRef}
-                onChange={(e) => handleUploadFile(e, true)}
-                accept="image/*"
-                className="hidden"
-              />
-            </div>
-
-            {/* Search results gallery for modal */}
-            {editArtworkResults.length > 0 && (
-              <div className="p-3 rounded-2xl bg-brand-bg-deep border border-brand-yellow/30 flex flex-col gap-2">
-                <span className="text-xs font-bold text-brand-yellow">Selecione uma das capas:</span>
+            {/* Section 2: Media Type & Path/URL */}
+            <div className="p-4 rounded-2xl bg-brand-bg-deep border border-brand-purple/30 flex flex-col gap-3">
+              <div>
+                <label className="block text-xs font-bold text-brand-muted mb-1.5">
+                  Tipo de Mídia *
+                </label>
                 <div className="grid grid-cols-3 gap-2">
-                  {editArtworkResults.map((art, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => setEditCoverUrl(art.artwork_url)}
-                      className="group rounded-xl overflow-hidden border border-brand-purple/40 hover:border-brand-yellow hover:scale-105 transition-all text-left bg-brand-surface p-1.5 flex flex-col gap-1 cursor-pointer"
-                    >
-                      <img
-                        src={art.thumbnail_url || art.artwork_url}
-                        alt=""
-                        className="w-full aspect-square object-cover rounded-lg"
-                      />
-                      <span className="text-[10px] text-white font-bold truncate block">{art.album || art.title}</span>
-                    </button>
-                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setEditMediaType('local_audio')}
+                    className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      editMediaType === 'local_audio'
+                        ? 'bg-brand-yellow/20 border-brand-yellow text-brand-yellow shadow-sm'
+                        : 'bg-brand-surface border-brand-purple/40 text-brand-muted hover:text-white'
+                    }`}
+                  >
+                    <Music className="w-3.5 h-3.5" />
+                    <span>Áudio (MinIO)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setEditMediaType('local_video')}
+                    className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      editMediaType === 'local_video'
+                        ? 'bg-brand-orange/20 border-brand-orange text-brand-orange shadow-sm'
+                        : 'bg-brand-surface border-brand-purple/40 text-brand-muted hover:text-white'
+                    }`}
+                  >
+                    <Video className="w-3.5 h-3.5" />
+                    <span>Vídeo (MinIO)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setEditMediaType('youtube')}
+                    className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      editMediaType === 'youtube'
+                        ? 'bg-red-500/20 border-red-500 text-red-400 shadow-sm'
+                        : 'bg-brand-surface border-brand-purple/40 text-brand-muted hover:text-white'
+                    }`}
+                  >
+                    <Radio className="w-3.5 h-3.5" />
+                    <span>YouTube</span>
+                  </button>
                 </div>
               </div>
-            )}
 
-            <div>
-              <label className="block text-xs font-bold text-brand-muted mb-1">URL da Imagem de Capa</label>
-              <input
-                type="text"
-                value={editCoverUrl}
-                onChange={(e) => setEditCoverUrl(e.target.value)}
-                placeholder="https://... ou caminho no MinIO"
-                className="w-full px-4 py-2.5 rounded-xl bg-brand-bg-deep border border-brand-purple/40 text-white placeholder-brand-muted/40 text-xs focus:outline-none focus:border-brand-yellow font-mono"
-              />
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-bold text-brand-muted">
+                    {editMediaType === 'youtube'
+                      ? 'URL do Vídeo no YouTube *'
+                      : 'Caminho do Arquivo no MinIO *'}
+                  </label>
+                  <span className="text-[11px] text-brand-yellow font-bold">
+                    {editMediaType === 'youtube' ? 'Link de compartilhamento ou vídeo' : 'Aceita formato copiado do console'}
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  value={editMediaPathOrUrl}
+                  onChange={(e) => setEditMediaPathOrUrl(e.target.value)}
+                  placeholder={
+                    editMediaType === 'youtube'
+                      ? 'https://www.youtube.com/watch?v=...'
+                      : 'karaokeijo-media/artista/musica.mp3 ou artista/musica.mp3'
+                  }
+                  className="w-full px-4 py-2.5 rounded-xl bg-brand-surface border border-brand-purple/40 text-white placeholder-brand-muted/40 text-xs focus:outline-none focus:border-brand-yellow font-mono"
+                />
+                <p className="text-[11px] text-brand-muted/70 mt-1">
+                  {editMediaType === 'youtube'
+                    ? 'Vídeo incorporado do YouTube para reprodução de áudio e clipe.'
+                    : 'Você pode colar o caminho copiado diretamente da barra de navegação do MinIO (ex: karaokeijo-media/pasta/musica.mp3). O sistema normaliza automaticamente.'}
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-brand-muted mb-1">
+                  Duração Estimada (segundos, opcional)
+                </label>
+                <div className="relative">
+                  <Clock className="w-4 h-4 text-brand-muted absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={editDuration}
+                    onChange={(e) => setEditDuration(e.target.value)}
+                    placeholder="Ex: 309"
+                    className="w-full pl-9 pr-4 py-2 rounded-xl bg-brand-surface border border-brand-purple/40 text-white placeholder-brand-muted/40 text-xs focus:outline-none focus:border-brand-yellow font-mono"
+                  />
+                </div>
+              </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-brand-purple/30">
+            {/* Section 3: Synced Lyrics (LRC) */}
+            <div className="p-4 rounded-2xl bg-brand-bg-deep border border-brand-purple/30 flex flex-col gap-2.5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                  <FileText className="w-4 h-4 text-brand-yellow" />
+                  <span>Letra Sincronizada (.lrc)</span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleAutoSearchEditLrclib}
+                  disabled={isSearchingEditLrc || !editTitle.trim() || !editArtist.trim()}
+                  className="px-3 py-1.5 rounded-xl bg-brand-surface hover:bg-brand-purple/40 border border-brand-yellow/40 text-brand-yellow text-xs font-black flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40"
+                  title="Busca automática de letra sincronizada no catálogo online do LRCLIB"
+                >
+                  <Sparkles className={`w-3.5 h-3.5 text-brand-orange ${isSearchingEditLrc ? 'animate-spin' : ''}`} />
+                  <span>{isSearchingEditLrc ? 'Consultando LRCLIB...' : 'Buscar no LRCLIB'}</span>
+                </button>
+              </div>
+
+              <textarea
+                rows={5}
+                value={editLyricsLrc}
+                onChange={(e) => setEditLyricsLrc(e.target.value)}
+                placeholder="[00:15.30] Primeira estrofe da música...&#10;[00:20.50] Segunda estrofe sincronizada..."
+                className="w-full px-4 py-2.5 rounded-xl bg-brand-surface border border-brand-purple/40 text-white placeholder-brand-muted/40 text-xs focus:outline-none focus:border-brand-yellow font-mono resize-y"
+              />
+              <p className="text-[11px] text-brand-muted/70">
+                A letra sincronizada é formatada com timestamps [mm:ss.xx] e corre automaticamente no telão durante a música.
+              </p>
+            </div>
+
+            {/* Section 4: Album Artwork / Cover */}
+            <div className="p-4 rounded-2xl bg-brand-bg-deep border border-brand-purple/30 flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                  <ImageIcon className="w-4 h-4 text-brand-yellow" />
+                  <span>Arte da Capa / Álbum</span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-4">
+                <div className="w-16 h-16 rounded-2xl overflow-hidden bg-brand-surface border-2 border-brand-yellow/40 shrink-0 shadow-lg flex items-center justify-center">
+                  {editCoverUrl ? (
+                    <img src={editCoverUrl} alt="" className="w-full h-full object-cover" />
+                  ) : (
+                    <Music className="w-7 h-7 text-brand-muted/40" />
+                  )}
+                </div>
+
+                <div className="flex-1 flex flex-col gap-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleSearchArtwork(editTitle, editArtist, true)}
+                      disabled={isSearchingEditArtwork}
+                      className="flex-1 py-2 px-3 rounded-xl bg-brand-surface hover:bg-brand-purple/40 border border-brand-yellow/40 text-brand-yellow text-xs font-black flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Sparkles className={`w-3.5 h-3.5 text-brand-orange ${isSearchingEditArtwork ? 'animate-spin' : ''}`} />
+                      <span>Buscar Capa Online</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => editFileInputRef.current?.click()}
+                      disabled={isUploadingCover}
+                      className="flex-1 py-2 px-3 rounded-xl bg-brand-surface hover:bg-brand-surface-light border border-brand-purple/40 text-brand-muted hover:text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Upload de Imagem</span>
+                    </button>
+                    <input
+                      type="file"
+                      ref={editFileInputRef}
+                      onChange={(e) => handleUploadFile(e, true)}
+                      accept="image/*"
+                      className="hidden"
+                    />
+                  </div>
+
+                  <input
+                    type="text"
+                    value={editCoverUrl}
+                    onChange={(e) => setEditCoverUrl(e.target.value)}
+                    placeholder="https://... ou caminho de imagem no MinIO"
+                    className="w-full px-3 py-2 rounded-xl bg-brand-surface border border-brand-purple/40 text-white placeholder-brand-muted/40 text-xs focus:outline-none focus:border-brand-yellow font-mono"
+                  />
+                </div>
+              </div>
+
+              {/* Search results gallery for modal */}
+              {editArtworkResults.length > 0 && (
+                <div className="p-3 rounded-2xl bg-brand-surface border border-brand-yellow/30 flex flex-col gap-2">
+                  <span className="text-xs font-bold text-brand-yellow">Selecione uma das capas encontradas:</span>
+                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                    {editArtworkResults.map((art, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => setEditCoverUrl(art.artwork_url)}
+                        className="group rounded-xl overflow-hidden border border-brand-purple/40 hover:border-brand-yellow hover:scale-105 transition-all text-left bg-brand-bg-deep p-1.5 flex flex-col gap-1 cursor-pointer"
+                      >
+                        <img
+                          src={art.thumbnail_url || art.artwork_url}
+                          alt=""
+                          className="w-full aspect-square object-cover rounded-lg"
+                        />
+                        <span className="text-[10px] text-white font-bold truncate block">{art.album || art.title}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-brand-purple/30">
               <button
                 type="button"
                 onClick={() => setEditingTrack(null)}
@@ -826,11 +1068,16 @@ export const TrackManagerSection: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={handleSaveEditCover}
-                disabled={isSavingEditCover}
-                className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-brand-yellow to-brand-orange hover:from-yellow-400 hover:to-orange-500 text-brand-bg-deep text-xs font-black shadow-lg shadow-brand-yellow/30 transition-transform active:scale-95 cursor-pointer disabled:opacity-50"
+                onClick={handleSaveEditTrack}
+                disabled={isSavingEditTrack || !editTitle.trim() || !editArtist.trim() || !editMediaPathOrUrl.trim()}
+                className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-brand-yellow to-brand-orange hover:from-yellow-400 hover:to-orange-500 text-brand-bg-deep text-xs font-black shadow-lg shadow-brand-yellow/30 flex items-center gap-2 transition-transform active:scale-95 cursor-pointer disabled:opacity-50"
               >
-                {isSavingEditCover ? 'Salvando...' : 'Salvar Capa'}
+                {isSavingEditTrack ? (
+                  <Sparkles className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Check className="w-4 h-4" />
+                )}
+                <span>{isSavingEditTrack ? 'Salvando...' : 'Salvar Alterações'}</span>
               </button>
             </div>
           </div>

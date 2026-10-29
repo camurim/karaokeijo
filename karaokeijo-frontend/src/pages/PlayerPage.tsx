@@ -159,10 +159,14 @@ export const PlayerPage: React.FC = () => {
 
           {/* Autoplay / Click prompt if track hasn't started yet */}
           {currentTime === 0 && (
-            <div className="absolute top-20 z-30 pointer-events-none animate-pulse">
-              <div className="px-5 py-2.5 rounded-2xl bg-brand-bg-deep/90 border border-brand-yellow/60 text-brand-yellow font-extrabold text-xs shadow-2xl backdrop-blur-xl flex items-center gap-2.5">
+            <div
+              onClick={() => setIsPlaying(true)}
+              className="absolute top-20 z-30 cursor-pointer animate-pulse pointer-events-auto"
+              title="Clique para iniciar o áudio"
+            >
+              <div className="px-5 py-2.5 rounded-2xl bg-brand-bg-deep/90 border border-brand-yellow/60 text-brand-yellow font-extrabold text-xs shadow-2xl backdrop-blur-xl flex items-center gap-2.5 hover:scale-105 active:scale-95 transition-transform">
                 <span className="w-2.5 h-2.5 rounded-full bg-brand-yellow animate-ping" />
-                <span>Pressione [Espaço] ou clique no centro do vídeo para iniciar o som!</span>
+                <span>Pressione [Espaço] ou clique aqui para iniciar o som!</span>
               </div>
             </div>
           )}

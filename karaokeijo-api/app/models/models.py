@@ -75,7 +75,9 @@ class Track(Base):
     playlist_tracks: Mapped[List["PlaylistTrack"]] = relationship(
         "PlaylistTrack", back_populates="track", cascade="all, delete-orphan"
     )
-    queue_items: Mapped[List["QueueItem"]] = relationship("QueueItem", back_populates="track")
+    queue_items: Mapped[List["QueueItem"]] = relationship(
+        "QueueItem", back_populates="track", cascade="all, delete-orphan"
+    )
 
     def __repr__(self) -> str:
         return f"<Track id={self.id} title='{self.title}' artist='{self.artist}'>"

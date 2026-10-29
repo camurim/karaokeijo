@@ -25,7 +25,7 @@ export function App() {
   const isMobile = currentPath.startsWith('/mobile');
 
   return (
-    <div className="relative w-full h-full min-h-screen bg-slate-950">
+    <div className="relative w-full min-h-screen bg-slate-950">
       {/* Route Views */}
       {isAdmin ? (
         <AdminPage />

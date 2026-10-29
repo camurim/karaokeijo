@@ -88,7 +88,7 @@ export const AdminPage: React.FC = () => {
       </header>
 
       {/* Main Container */}
-      <div className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 flex flex-col gap-6">
+      <div className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 pb-24 flex flex-col gap-6">
         {/* Navigation Tabs */}
         <div className="flex items-center gap-2 border-b border-brand-surface pb-3">
           <button

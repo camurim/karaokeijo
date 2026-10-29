@@ -1,5 +1,16 @@
 import React, { useState, useEffect } from 'react';
-import { UserPlus, QrCode, Users, Sparkles, CheckCircle2, Trash2 } from 'lucide-react';
+import {
+  UserPlus,
+  QrCode,
+  Users,
+  Sparkles,
+  CheckCircle2,
+  Trash2,
+  Edit2,
+  X,
+  Check,
+  Power,
+} from 'lucide-react';
 import type { Participant } from '../../types';
 import { ParticipantAvatar } from '../brand/BrandLogo';
 
@@ -15,6 +26,12 @@ export const ParticipantManagerSection: React.FC<ParticipantManagerSectionProps>
   const [isLoading, setIsLoading] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  // Edit Participant Modal State
+  const [editingParticipant, setEditingParticipant] = useState<Participant | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editIsActive, setEditIsActive] = useState(true);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
 
   const fetchParticipants = async () => {
     setIsLoading(true);
@@ -87,6 +104,49 @@ export const ParticipantManagerSection: React.FC<ParticipantManagerSectionProps>
       mobileUrl,
       `data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y="50" font-size="12">QR:${p.name}</text></svg>`
     );
+  };
+
+  const handleOpenEditParticipant = (p: Participant) => {
+    setEditingParticipant(p);
+    setEditName(p.name);
+    setEditIsActive(p.is_active !== undefined ? p.is_active : true);
+  };
+
+  const handleSaveEditParticipant = async () => {
+    if (!editingParticipant) return;
+    if (!editName.trim()) {
+      alert('O nome do participante não pode ficar em branco.');
+      return;
+    }
+
+    setIsSavingEdit(true);
+    try {
+      const res = await fetch(`/api/admin/participants/${editingParticipant.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: editName.trim(),
+          is_active: editIsActive,
+        }),
+      });
+
+      if (res.ok) {
+        const updated = await res.json();
+        setSuccessMessage(`Participante "${updated.name}" atualizado com sucesso!`);
+        setParticipants((prev) =>
+          prev.map((item) => (item.id === updated.id ? updated : item))
+        );
+        setEditingParticipant(null);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        alert(err.detail || 'Erro ao atualizar participante.');
+      }
+    } catch (err) {
+      console.error('Erro ao atualizar participante:', err);
+      alert('Erro de conexão ao atualizar participante.');
+    } finally {
+      setIsSavingEdit(false);
+    }
   };
 
   const handleDeleteParticipant = async (p: Participant) => {
@@ -193,6 +253,13 @@ export const ParticipantManagerSection: React.FC<ParticipantManagerSectionProps>
 
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
+                    onClick={() => handleOpenEditParticipant(p)}
+                    className="p-2.5 rounded-xl bg-brand-surface hover:bg-brand-surface-light text-brand-orange border border-brand-purple/40 hover:border-brand-orange/60 transition-colors cursor-pointer"
+                    title="Editar participante"
+                  >
+                    <Edit2 className="w-4 h-4" />
+                  </button>
+                  <button
                     onClick={() => handleViewExistingQR(p)}
                     className="p-2.5 rounded-xl bg-brand-surface hover:bg-brand-surface-light text-brand-yellow border border-brand-purple/40 hover:border-brand-yellow/60 transition-colors cursor-pointer"
                     title="Ver QR Code"
@@ -212,6 +279,107 @@ export const ParticipantManagerSection: React.FC<ParticipantManagerSectionProps>
           </div>
         )}
       </div>
+
+      {/* Edit Participant Modal */}
+      {editingParticipant && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fade-in">
+          <div className="relative w-full max-w-md rounded-3xl bg-brand-surface border border-brand-yellow/40 p-6 shadow-2xl flex flex-col gap-5">
+            <div className="flex items-center justify-between pb-3 border-b border-brand-purple/30">
+              <div className="flex items-center gap-2.5">
+                <Edit2 className="w-5 h-5 text-brand-yellow" />
+                <h4 className="text-base font-black text-white">Editar Participante</h4>
+              </div>
+              <button
+                onClick={() => setEditingParticipant(null)}
+                className="p-1.5 rounded-xl hover:bg-brand-surface-light text-brand-muted hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-3.5 p-3 rounded-2xl bg-brand-bg-deep border border-brand-purple/30">
+              <ParticipantAvatar name={editName || editingParticipant.name} size="md" />
+              <div className="overflow-hidden">
+                <div className="text-sm font-black text-white truncate">
+                  {editName || editingParticipant.name}
+                </div>
+                <div className="text-[11px] text-brand-muted font-mono truncate">
+                  Token: {editingParticipant.token || editingParticipant.session_id}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-4">
+              <div>
+                <label className="block text-xs font-bold text-brand-muted mb-1.5">
+                  Nome do Participante *
+                </label>
+                <input
+                  type="text"
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  placeholder="Nome do participante"
+                  className="w-full px-4 py-3 rounded-2xl bg-brand-bg-deep border border-brand-purple/40 text-white placeholder-brand-muted/40 text-sm focus:outline-none focus:border-brand-yellow font-bold"
+                  autoFocus
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-brand-muted mb-1.5">
+                  Status na Sessão
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setEditIsActive(!editIsActive)}
+                  className={`w-full p-3 rounded-2xl border flex items-center justify-between transition-all cursor-pointer ${
+                    editIsActive
+                      ? 'bg-emerald-950/40 border-emerald-500/50 text-emerald-300'
+                      : 'bg-brand-bg-deep border-brand-purple/30 text-brand-muted'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 text-xs font-bold">
+                    <Power className={`w-4 h-4 ${editIsActive ? 'text-emerald-400' : 'text-brand-muted'}`} />
+                    <span>{editIsActive ? 'Participante Ativo na Sessão' : 'Participante Pausado / Inativo'}</span>
+                  </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider ${
+                      editIsActive ? 'bg-emerald-500/20 text-emerald-300' : 'bg-brand-surface text-brand-muted'
+                    }`}
+                  >
+                    {editIsActive ? 'Ativo' : 'Inativo'}
+                  </span>
+                </button>
+                <p className="text-[11px] text-brand-muted/70 mt-1">
+                  Participantes inativos não são sorteados em rodadas aleatórias nem votações.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-brand-purple/30">
+              <button
+                type="button"
+                onClick={() => setEditingParticipant(null)}
+                className="px-4 py-2.5 rounded-xl text-brand-muted hover:text-white text-xs font-bold cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveEditParticipant}
+                disabled={isSavingEdit || !editName.trim()}
+                className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-brand-yellow to-brand-orange hover:from-yellow-400 hover:to-orange-500 text-brand-bg-deep text-xs font-black shadow-lg shadow-brand-yellow/30 flex items-center gap-2 transition-transform active:scale-95 cursor-pointer disabled:opacity-50"
+              >
+                {isSavingEdit ? (
+                  <Sparkles className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Check className="w-4 h-4" />
+                )}
+                <span>{isSavingEdit ? 'Salvando...' : 'Salvar Alterações'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

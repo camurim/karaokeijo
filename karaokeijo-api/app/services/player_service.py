@@ -32,30 +32,41 @@ def get_or_create_settings(db: Session) -> SessionSetting:
     return setting
 
 
+def normalize_minio_path(raw: str) -> str:
+    """
+    Normalizes any MinIO path or URL into a clean browser-accessible relative path:
+    e.g.
+    'karaokeijo-media/los_hermanos/song.mp3' -> '/karaokeijo-media/los_hermanos/song.mp3'
+    '/karaokeijo-media/los_hermanos/song.mp3' -> '/karaokeijo-media/los_hermanos/song.mp3'
+    'los_hermanos/song.mp3' -> '/karaokeijo-media/los_hermanos/song.mp3'
+    'http://localhost:9000/karaokeijo-media/los_hermanos/song.mp3' -> '/karaokeijo-media/los_hermanos/song.mp3'
+    """
+    cleaned = raw.strip()
+    if "karaokeijo-media" in cleaned:
+        parts = cleaned.split("karaokeijo-media/")
+        if len(parts) > 1:
+            subpath = parts[-1].split("?")[0].lstrip("/")
+            return f"/karaokeijo-media/{subpath}"
+
+    if cleaned.startswith("http://") or cleaned.startswith("https://") or cleaned.startswith("data:"):
+        return cleaned
+
+    subpath = cleaned.lstrip("/")
+    return f"/karaokeijo-media/{subpath}"
+
+
 def resolve_media_url(track: Track) -> str:
     """Generates browser-accessible URL for MinIO local media or returns the direct YouTube URL."""
     if track.media_type in (MediaType.LOCAL_AUDIO.value, MediaType.LOCAL_VIDEO.value):
-        raw = track.media_path_or_url.strip()
-        if raw.startswith("http://") or raw.startswith("https://"):
-            if "minio:9000/karaokeijo-media/" in raw:
-                path = raw.split("minio:9000/karaokeijo-media/")[1].split("?")[0]
-                return f"/karaokeijo-media/{path}"
-            return raw
-        return f"/karaokeijo-media/{raw.lstrip('/')}"
-    return track.media_path_or_url
+        return normalize_minio_path(track.media_path_or_url)
+    return track.media_path_or_url.strip()
 
 
 def resolve_cover_url(track: Track) -> Optional[str]:
     """Generates direct browser-accessible URL for cover art."""
     if not track.cover_image_url:
         return None
-    raw = track.cover_image_url.strip()
-    if raw.startswith("http://") or raw.startswith("https://") or raw.startswith("data:"):
-        if "minio:9000/karaokeijo-media/" in raw:
-            path = raw.split("minio:9000/karaokeijo-media/")[1].split("?")[0]
-            return f"/karaokeijo-media/{path}"
-        return raw
-    return f"/karaokeijo-media/{raw.lstrip('/')}"
+    return normalize_minio_path(track.cover_image_url)
 
 
 def format_queue_item_payload(item: QueueItem) -> Dict[str, Any]:

@@ -11,10 +11,11 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.minio_client import minio_service
 from app.core.websocket_manager import ws_manager
-from app.models.models import Participant, Track, SessionSetting, SelectionMode, MediaType
+from app.models.models import Participant, Track, SessionSetting, SelectionMode, MediaType, QueueStatus
 from app.schemas.schemas import (
     ParticipantCreate,
     ParticipantRead,
+    ParticipantUpdate,
     ParticipantWithQRCodeResponse,
     TrackCreate,
     TrackRead,
@@ -30,6 +31,7 @@ from app.services.qrcode_service import (
 from app.services.lrclib_service import lrclib_service
 from app.services.player_service import (
     calculate_leaderboard,
+    get_current_playing_track,
     get_or_create_settings,
     resolve_media_url,
     resolve_cover_url,
@@ -132,6 +134,38 @@ def get_participant_qrcode(
     )
 
 
+@router.put(
+    "/participants/{participant_id}",
+    response_model=ParticipantRead,
+    summary="Atualiza dados de um participante",
+)
+async def update_participant(
+    participant_id: int,
+    payload: ParticipantUpdate,
+    db: Session = Depends(get_db),
+):
+    participant = db.query(Participant).filter(Participant.id == participant_id).first()
+    if not participant:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Participante com ID {participant_id} não encontrado.",
+        )
+
+    if payload.name is not None and payload.name.strip():
+        participant.name = payload.name.strip()
+    if payload.is_active is not None:
+        participant.is_active = payload.is_active
+
+    db.commit()
+    db.refresh(participant)
+
+    # Notifica telão e participantes conectados
+    leaderboard = calculate_leaderboard(db)
+    await ws_manager.broadcast("LEADERBOARD_UPDATED", {"leaderboard": leaderboard})
+    await ws_manager.broadcast("QUEUE_UPDATED", {"action": "participant_updated", "participant_id": participant_id})
+    return participant
+
+
 @router.delete(
     "/participants/{participant_id}",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -226,7 +260,7 @@ def create_track(payload: TrackCreate, db: Session = Depends(get_db)):
 
 
 @router.put("/tracks/{track_id}", response_model=Dict[str, Any], summary="Atualiza uma música")
-def update_track(track_id: int, payload: TrackUpdate, db: Session = Depends(get_db)):
+async def update_track(track_id: int, payload: TrackUpdate, db: Session = Depends(get_db)):
     track = db.query(Track).filter(Track.id == track_id).first()
     if not track:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Música não encontrada.")
@@ -244,16 +278,34 @@ def update_track(track_id: int, payload: TrackUpdate, db: Session = Depends(get_
     response = TrackRead.model_validate(track).model_dump()
     response["streaming_url"] = resolve_media_url(track)
     response["cover_url"] = resolve_cover_url(track)
+
+    # Notifica participantes e telão sobre a atualização
+    await ws_manager.broadcast("QUEUE_UPDATED", {"action": "track_updated", "track_id": track_id})
+
+    # Se a música estiver sendo reproduzida no telão no momento, envia os dados atualizados
+    current_playing = get_current_playing_track(db)
+    if current_playing and current_playing.get("track", {}).get("id") == track_id:
+        await ws_manager.broadcast("TRACK_STARTED", current_playing)
+
     return response
 
 
 @router.delete("/tracks/{track_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Remove uma música")
-def delete_track(track_id: int, db: Session = Depends(get_db)):
+async def delete_track(track_id: int, db: Session = Depends(get_db)):
     track = db.query(Track).filter(Track.id == track_id).first()
     if not track:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Música não encontrada.")
+
+    had_playing = any(qi.status == QueueStatus.PLAYING.value for qi in track.queue_items)
+
     db.delete(track)
     db.commit()
+
+    # Notifica telão e participantes conectados
+    await ws_manager.broadcast("QUEUE_UPDATED", {"action": "track_deleted", "track_id": track_id})
+    if had_playing:
+        await ws_manager.broadcast("TRACK_FINISHED", {"track_id": track_id})
+
     return None
 
 
