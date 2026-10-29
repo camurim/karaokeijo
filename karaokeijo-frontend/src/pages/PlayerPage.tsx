@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Maximize2, Minimize2, SkipForward } from 'lucide-react';
+import { Maximize2, Minimize2, SkipForward, QrCode } from 'lucide-react';
 import { MediaPlayer } from '../components/player/MediaPlayer';
 import { KaraokeLyrics } from '../components/player/KaraokeLyrics';
 import { SideOverlay } from '../components/player/SideOverlay';
 import { VotingModal } from '../components/player/VotingModal';
 import { ScoreSummaryModal } from '../components/player/ScoreSummaryModal';
+import { ParticipantsQRModal } from '../components/player/ParticipantsQRModal';
 import { BrandLogo } from '../components/brand/BrandLogo';
 import { useKaraokeWebSocket } from '../hooks/useKaraokeWebSocket';
 
@@ -27,6 +28,7 @@ export const PlayerPage: React.FC = () => {
   const [currentTime, setCurrentTime] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
+  const [isQRModalOpen, setIsQRModalOpen] = useState(false);
 
   // Toggle Fullscreen
   const toggleFullscreen = useCallback(() => {
@@ -62,12 +64,23 @@ export const PlayerPage: React.FC = () => {
       } else if (e.key.toLowerCase() === 'm') {
         e.preventDefault();
         setIsMuted((m) => !m);
+      } else if (e.key.toLowerCase() === 'q') {
+        e.preventDefault();
+        setIsQRModalOpen((prev) => !prev);
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [toggleFullscreen, advanceNextTrack]);
+
+  // Reset and start playing whenever current track changes
+  useEffect(() => {
+    if (currentTrack) {
+      setCurrentTime(0);
+      setIsPlaying(true);
+    }
+  }, [currentTrack?.queue_item_id]);
 
   const handleTimeUpdate = (curr: number) => {
     setCurrentTime(curr);
@@ -118,6 +131,7 @@ export const PlayerPage: React.FC = () => {
         currentTrack={currentTrack}
         settings={settings}
         votingActive={isVotingOpen}
+        onOpenQRModal={() => setIsQRModalOpen(true)}
       />
 
       {/* MAIN MEDIA & LYRICS STAGE */}
@@ -142,6 +156,16 @@ export const PlayerPage: React.FC = () => {
               currentTime={currentTime}
             />
           </div>
+
+          {/* Autoplay / Click prompt if track hasn't started yet */}
+          {currentTime === 0 && (
+            <div className="absolute top-20 z-30 pointer-events-none animate-pulse">
+              <div className="px-5 py-2.5 rounded-2xl bg-brand-bg-deep/90 border border-brand-yellow/60 text-brand-yellow font-extrabold text-xs shadow-2xl backdrop-blur-xl flex items-center gap-2.5">
+                <span className="w-2.5 h-2.5 rounded-full bg-brand-yellow animate-ping" />
+                <span>Pressione [Espaço] ou clique no centro do vídeo para iniciar o som!</span>
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         /* IDLE STATE: Splash Screen when no track is currently playing */
@@ -162,7 +186,7 @@ export const PlayerPage: React.FC = () => {
               </p>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center justify-center gap-3">
               <button
                 onClick={advanceNextTrack}
                 className="px-7 py-4 rounded-2xl bg-gradient-to-r from-brand-yellow to-brand-orange hover:from-yellow-400 hover:to-orange-500 text-brand-bg-deep font-black shadow-xl shadow-brand-yellow/30 transition-transform active:scale-95 cursor-pointer flex items-center gap-3 text-base"
@@ -170,10 +194,19 @@ export const PlayerPage: React.FC = () => {
                 <span>Chamar Próximo Cantor</span>
                 <SkipForward className="w-5 h-5 fill-current" />
               </button>
+
+              <button
+                onClick={() => setIsQRModalOpen(true)}
+                className="px-6 py-4 rounded-2xl bg-brand-surface-light/80 hover:bg-brand-purple/40 border border-brand-yellow/40 hover:border-brand-yellow text-brand-yellow font-extrabold shadow-lg transition-transform active:scale-95 cursor-pointer flex items-center gap-2.5 text-base"
+                title="Visualizar QR Codes de todos os participantes (Q)"
+              >
+                <QrCode className="w-5 h-5" />
+                <span>Ver QR Codes</span>
+              </button>
             </div>
 
             <div className="text-xs text-brand-muted/80 uppercase tracking-widest font-bold">
-              Pressione [N] para avançar • [Espaço] Play/Pause • [F] Tela Cheia
+              [Q] QR Codes • [N] Avançar • [Espaço] Play/Pause • [F] Tela Cheia
             </div>
           </div>
         </div>
@@ -194,6 +227,12 @@ export const PlayerPage: React.FC = () => {
         latestScore={latestRoundScore}
         currentTrack={currentTrack}
         leaderboard={leaderboard}
+      />
+
+      {/* PARTICIPANTS QR CODE MODAL */}
+      <ParticipantsQRModal
+        isOpen={isQRModalOpen}
+        onClose={() => setIsQRModalOpen(false)}
       />
     </div>
   );

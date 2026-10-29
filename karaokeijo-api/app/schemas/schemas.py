@@ -40,6 +40,7 @@ class TrackBase(BaseModel):
     artist: str = Field(..., min_length=1, max_length=255, description="Artista ou banda")
     media_type: MediaType = Field(default=MediaType.LOCAL_AUDIO, description="Tipo de mídia ('local_audio', 'local_video', 'youtube')")
     media_path_or_url: str = Field(..., description="Caminho relativo no MinIO ou URL do YouTube")
+    cover_image_url: Optional[str] = Field(None, description="URL ou caminho no MinIO da imagem de arte/capa da música")
     lyrics_lrc: Optional[str] = Field(None, description="Conteúdo de letra LRC sincronizada ou caminho do arquivo")
     duration: Optional[float] = Field(None, ge=0, description="Duração em segundos")
 
@@ -53,12 +54,15 @@ class TrackUpdate(BaseModel):
     artist: Optional[str] = Field(None, min_length=1, max_length=255)
     media_type: Optional[MediaType] = None
     media_path_or_url: Optional[str] = None
+    cover_image_url: Optional[str] = None
     lyrics_lrc: Optional[str] = None
     duration: Optional[float] = Field(None, ge=0)
 
 
 class TrackRead(TrackBase):
     id: int
+    cover_url: Optional[str] = None
+    streaming_url: Optional[str] = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

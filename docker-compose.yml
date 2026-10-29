@@ -60,7 +60,7 @@ services:
       MINIO_BUCKET_NAME: karaokeijo-media
       MINIO_SECURE: "false"
       MINIO_REGION: us-east-1
-      MOBILE_BASE_URL: http://localhost:3000/mobile
+      MOBILE_BASE_URL: ${MOBILE_BASE_URL:-http://localhost:3000/mobile}
       DEBUG: "true"
     ports:
       - "8000:8000"

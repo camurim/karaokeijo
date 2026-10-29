@@ -19,6 +19,8 @@ export interface Track {
   media_path_or_url?: string;
   media_url?: string;
   streaming_url?: string;
+  cover_image_url?: string | null;
+  cover_url?: string | null;
   lyrics_lrc?: string | null;
   duration?: number | null;
 }

@@ -33,18 +33,35 @@ def get_or_create_settings(db: Session) -> SessionSetting:
 
 
 def resolve_media_url(track: Track) -> str:
-    """Generates presigned URL for MinIO local media or returns the direct YouTube URL."""
+    """Generates browser-accessible URL for MinIO local media or returns the direct YouTube URL."""
     if track.media_type in (MediaType.LOCAL_AUDIO.value, MediaType.LOCAL_VIDEO.value):
-        try:
-            return minio_service.get_media_presigned_url(track.media_path_or_url)
-        except Exception:
-            return track.media_path_or_url
+        raw = track.media_path_or_url.strip()
+        if raw.startswith("http://") or raw.startswith("https://"):
+            if "minio:9000/karaokeijo-media/" in raw:
+                path = raw.split("minio:9000/karaokeijo-media/")[1].split("?")[0]
+                return f"/karaokeijo-media/{path}"
+            return raw
+        return f"/karaokeijo-media/{raw.lstrip('/')}"
     return track.media_path_or_url
 
 
+def resolve_cover_url(track: Track) -> Optional[str]:
+    """Generates direct browser-accessible URL for cover art."""
+    if not track.cover_image_url:
+        return None
+    raw = track.cover_image_url.strip()
+    if raw.startswith("http://") or raw.startswith("https://") or raw.startswith("data:"):
+        if "minio:9000/karaokeijo-media/" in raw:
+            path = raw.split("minio:9000/karaokeijo-media/")[1].split("?")[0]
+            return f"/karaokeijo-media/{path}"
+        return raw
+    return f"/karaokeijo-media/{raw.lstrip('/')}"
+
+
 def format_queue_item_payload(item: QueueItem) -> Dict[str, Any]:
-    """Helper to format a QueueItem with streaming URL, lyrics, and participant info."""
+    """Helper to format a QueueItem with streaming URL, cover URL, lyrics, and participant info."""
     media_url = resolve_media_url(item.track)
+    cover_url = resolve_cover_url(item.track)
     return {
         "queue_item_id": item.id,
         "status": item.status,
@@ -58,6 +75,8 @@ def format_queue_item_payload(item: QueueItem) -> Dict[str, Any]:
             "artist": item.track.artist,
             "media_type": item.track.media_type,
             "media_url": media_url,
+            "cover_url": cover_url,
+            "cover_image_url": item.track.cover_image_url,
             "lyrics_lrc": item.track.lyrics_lrc,
             "duration": item.track.duration,
         },

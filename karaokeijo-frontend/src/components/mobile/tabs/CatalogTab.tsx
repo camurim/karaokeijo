@@ -149,9 +149,17 @@ export const CatalogTab: React.FC<CatalogTabProps> = ({ token, onTrackAdded }) =
                 className="p-4 rounded-2xl bg-brand-surface border border-brand-purple/30 flex items-center justify-between gap-3 shadow-md hover:border-brand-purple/60 transition-colors"
               >
                 <div className="flex items-center gap-3.5 overflow-hidden">
-                  <div className="w-10 h-10 rounded-xl bg-brand-surface-light border border-brand-purple/30 flex items-center justify-center shrink-0">
-                    {getMediaIcon(track.media_type)}
-                  </div>
+                  {track.cover_url || track.cover_image_url ? (
+                    <img
+                      src={track.cover_url || track.cover_image_url || ''}
+                      alt={track.title}
+                      className="w-10 h-10 rounded-xl object-cover shrink-0 border border-brand-purple/40 shadow-sm"
+                    />
+                  ) : (
+                    <div className="w-10 h-10 rounded-xl bg-brand-surface-light border border-brand-purple/30 flex items-center justify-center shrink-0">
+                      {getMediaIcon(track.media_type)}
+                    </div>
+                  )}
                   <div className="truncate">
                     <h4 className="text-sm font-bold text-white truncate">
                       {track.title}

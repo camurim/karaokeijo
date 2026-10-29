@@ -7,12 +7,14 @@ interface SideOverlayProps {
   currentTrack: QueueItemPayload | null;
   settings: SessionSettings;
   votingActive: boolean;
+  onOpenQRModal?: () => void;
 }
 
 export const SideOverlay: React.FC<SideOverlayProps> = ({
   currentTrack,
   settings,
   votingActive,
+  onOpenQRModal,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
 
@@ -33,6 +35,13 @@ export const SideOverlay: React.FC<SideOverlayProps> = ({
             <BrandLogo variant="icon" className="w-8 h-8 rounded-lg shadow-md" />
             <Mic className="w-6 h-6 text-brand-yellow animate-pulse" />
             <Music2 className="w-6 h-6 text-brand-orange" />
+            <button
+              onClick={onOpenQRModal}
+              title="Abrir QR Codes dos Participantes"
+              className="p-1.5 rounded-xl hover:bg-brand-surface-light text-brand-yellow transition-colors cursor-pointer"
+            >
+              <QrCode className="w-6 h-6" />
+            </button>
             <Users className="w-6 h-6 text-brand-purple" />
           </div>
         ) : (
@@ -45,7 +54,7 @@ export const SideOverlay: React.FC<SideOverlayProps> = ({
             </div>
 
             {/* Mode Indicator Pill */}
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-brand-bg-deep/80 border border-brand-purple/30 text-xs">
+            <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-brand-bg-deep/80 border border-brand-purple/30 text-xs">
               <span className={`w-2.5 h-2.5 rounded-full ${votingActive ? 'bg-brand-yellow animate-ping' : 'bg-emerald-400'}`} />
               <span className="text-brand-muted font-medium">
                 Modo: <strong className="text-white capitalize">{settings.selection_mode === 'voting' ? 'Votação Popular' : 'Sorteio Aleatório'}</strong>
@@ -92,17 +101,21 @@ export const SideOverlay: React.FC<SideOverlayProps> = ({
             )}
 
             {/* 3. Mobile QR Code Fast Invitation */}
-            <div className="p-3.5 rounded-2xl bg-brand-bg-deep/80 border border-brand-purple/30 flex items-center justify-between">
+            <div
+              onClick={onOpenQRModal}
+              className="p-3.5 rounded-2xl bg-brand-bg-deep/80 hover:bg-brand-bg-deep border border-brand-purple/30 hover:border-brand-yellow/50 flex items-center justify-between cursor-pointer transition-all active:scale-[0.98] group"
+              title="Abrir QR Codes dos Participantes"
+            >
               <div className="flex items-center gap-3">
-                <div className="p-2 rounded-xl bg-brand-surface text-brand-yellow">
+                <div className="p-2 rounded-xl bg-brand-surface text-brand-yellow group-hover:scale-110 transition-transform">
                   <QrCode className="w-6 h-6" />
                 </div>
                 <div>
-                  <div className="text-xs font-bold text-white">Entre na Fila & Vote</div>
+                  <div className="text-xs font-bold text-white group-hover:text-brand-yellow transition-colors">Entre na Fila & Vote</div>
                   <div className="text-[11px] text-brand-muted">Aponte a câmera do celular</div>
                 </div>
               </div>
-              <span className="text-xs font-bold text-brand-yellow underline cursor-pointer hover:text-white transition-colors">
+              <span className="text-xs font-bold text-brand-yellow underline group-hover:text-white transition-colors">
                 Scan QR
               </span>
             </div>

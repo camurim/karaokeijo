@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import ReactPlayer from 'react-player';
-import { Play, Pause, Volume2, VolumeX, Disc3, Radio } from 'lucide-react';
+import { Play, Pause, Volume2, VolumeX, Disc3, Radio, Music } from 'lucide-react';
 import type { Track } from '../../types';
 
 interface MediaPlayerProps {
@@ -29,6 +29,7 @@ export const MediaPlayer: React.FC<MediaPlayerProps> = ({
   const youtubePlayerRef = useRef<any>(null);
 
   const mediaUrl = track.media_url || track.streaming_url || track.media_path_or_url || '';
+  const coverUrl = track.cover_url || track.cover_image_url || '';
   const isYouTube =
     track.media_type === 'youtube' ||
     mediaUrl.includes('youtube.com') ||
@@ -58,6 +59,25 @@ export const MediaPlayer: React.FC<MediaPlayerProps> = ({
     }
   }, [isPlaying, isAudio]);
 
+  // Sync play/pause with YouTube player element
+  useEffect(() => {
+    if (youtubePlayerRef.current) {
+      if (isPlaying) {
+        try {
+          youtubePlayerRef.current.play?.()?.catch?.((e: any) => console.warn('YouTube auto-play blocked:', e));
+        } catch {
+          // ignore
+        }
+      } else {
+        try {
+          youtubePlayerRef.current.pause?.();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, [isPlaying, isYouTube]);
+
   const handleHtml5TimeUpdate = (e: React.SyntheticEvent<HTMLMediaElement>) => {
     const target = e.currentTarget;
     const curr = target.currentTime;
@@ -67,15 +87,59 @@ export const MediaPlayer: React.FC<MediaPlayerProps> = ({
     onTimeUpdate(curr, dur);
   };
 
-  const handleYouTubeProgress = (state: any) => {
-    const played = state?.playedSeconds ?? 0;
-    setCurrentTime(played);
-    onTimeUpdate(played, duration);
+  const handleMediaTimeUpdate = (e: any) => {
+    let curr = 0;
+    if (typeof e === 'number') {
+      curr = e;
+    } else if (e?.playedSeconds != null) {
+      curr = e.playedSeconds;
+    } else if (e?.currentTarget?.currentTime != null) {
+      curr = e.currentTarget.currentTime;
+    } else if (e?.target?.currentTime != null) {
+      curr = e.target.currentTime;
+    } else if (youtubePlayerRef.current?.currentTime != null) {
+      curr = youtubePlayerRef.current.currentTime;
+    }
+    const dur = duration || track.duration || 0;
+    setCurrentTime(curr);
+    onTimeUpdate(curr, dur);
   };
 
-  const handleYouTubeDuration = (dur: number) => {
-    setDuration(dur);
+  const handleMediaDuration = (e: any) => {
+    let dur = 0;
+    if (typeof e === 'number') {
+      dur = e;
+    } else if (e?.currentTarget?.duration != null) {
+      dur = e.currentTarget.duration;
+    } else if (e?.target?.duration != null) {
+      dur = e.target.duration;
+    } else if (track.duration) {
+      dur = track.duration;
+    }
+    if (dur > 0 && !isNaN(dur)) {
+      setDuration(dur);
+    }
   };
+
+  // Periodic ticker to ensure lyrics advance smoothly even if player events lag
+  useEffect(() => {
+    if (!isPlaying || !isYouTube) return;
+    const interval = setInterval(() => {
+      const node = youtubePlayerRef.current;
+      if (node) {
+        const t = typeof node.currentTime === 'number'
+          ? node.currentTime
+          : typeof node.getCurrentTime === 'function'
+          ? node.getCurrentTime()
+          : null;
+        if (typeof t === 'number' && t >= 0) {
+          setCurrentTime(t);
+          onTimeUpdate(t, duration || track.duration || 0);
+        }
+      }
+    }, 200);
+    return () => clearInterval(interval);
+  }, [isPlaying, isYouTube, duration, track.duration, onTimeUpdate]);
 
   const formatTime = (secs: number) => {
     const m = Math.floor(secs / 60);
@@ -89,21 +153,38 @@ export const MediaPlayer: React.FC<MediaPlayerProps> = ({
     <div className="relative w-full h-full flex flex-col justify-center items-center overflow-hidden bg-slate-950">
       {/* 1. YOUTUBE PLAYER */}
       {isYouTube && (
-        <div className="absolute inset-0 w-full h-full pointer-events-none opacity-90 scale-105 filter brightness-90">
+        <div className={`absolute inset-0 w-full h-full opacity-90 scale-105 filter brightness-90 transition-opacity ${currentTime > 0 && isPlaying ? 'pointer-events-none' : 'pointer-events-auto'}`}>
           <Player
             ref={youtubePlayerRef}
+            src={mediaUrl}
             url={mediaUrl}
             playing={isPlaying}
+            autoPlay={true}
             muted={isMuted}
             volume={volume}
             width="100%"
             height="100%"
-            onProgress={handleYouTubeProgress}
-            onDuration={handleYouTubeDuration}
+            playsInline
+            onPlay={() => {
+              if (!isPlaying) onPlayPauseToggle();
+            }}
+            onPause={() => {
+              if (isPlaying) onPlayPauseToggle();
+            }}
+            onTimeUpdate={handleMediaTimeUpdate}
+            onProgress={handleMediaTimeUpdate}
+            onDurationChange={handleMediaDuration}
+            onDuration={handleMediaDuration}
             onEnded={onEnded}
+            onError={(err: any) => console.error('YouTube Player Error:', err)}
             config={{
               youtube: {
+                origin: typeof window !== 'undefined' ? window.location.origin : undefined,
+                enablejsapi: 1,
                 playerVars: {
+                  autoplay: 1,
+                  origin: typeof window !== 'undefined' ? window.location.origin : undefined,
+                  enablejsapi: 1,
                   controls: 0,
                   modestbranding: 1,
                   rel: 0,
@@ -132,7 +213,7 @@ export const MediaPlayer: React.FC<MediaPlayerProps> = ({
         </div>
       )}
 
-      {/* 3. LOCAL AUDIO PLAYER (<audio> + Visualizer Background) */}
+      {/* 3. LOCAL AUDIO PLAYER (<audio> + Dynamic Album Art & Ambient Visuals) */}
       {isAudio && (
         <>
           <audio
@@ -144,16 +225,91 @@ export const MediaPlayer: React.FC<MediaPlayerProps> = ({
             onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
           />
 
-          {/* Dynamic Audio Visualizer Background */}
-          <div className="absolute inset-0 flex items-center justify-center overflow-hidden pointer-events-none">
-            <div className="absolute w-[600px] h-[600px] rounded-full bg-gradient-to-tr from-pink-600/20 via-purple-600/20 to-cyan-500/20 blur-3xl animate-pulse-subtle" />
-            
-            {/* Spinning Vinyl Record Effect */}
-            <div className="relative z-10 flex flex-col items-center justify-center opacity-30">
-              <div className={`w-80 h-80 rounded-full border-8 border-slate-800/80 bg-slate-900 shadow-2xl flex items-center justify-center ${isPlaying ? 'animate-spin' : ''}`} style={{ animationDuration: '18s' }}>
-                <div className="w-32 h-32 rounded-full border-4 border-pink-500/40 bg-gradient-to-tr from-pink-600 to-indigo-700 flex items-center justify-center shadow-inner">
-                  <Disc3 className="w-12 h-12 text-white/80" />
+          {/* Dynamic Fullscreen Ambient Artwork & Visualizer Background */}
+          <div className="absolute inset-0 flex items-center justify-center overflow-hidden pointer-events-none select-none">
+            {coverUrl ? (
+              <>
+                {/* Full-bleed ambient blur cover */}
+                <img
+                  src={coverUrl}
+                  alt={track.title}
+                  className="absolute inset-0 w-full h-full object-cover filter blur-3xl scale-125 opacity-35 brightness-75 transition-opacity duration-1000"
+                />
+                <div className="absolute inset-0 bg-brand-bg-deep/60 backdrop-blur-md" />
+              </>
+            ) : (
+              <>
+                <div className="absolute w-[700px] h-[700px] rounded-full bg-gradient-to-tr from-brand-purple/30 via-pink-600/20 to-brand-yellow/20 blur-[120px] animate-pulse-subtle" />
+                <div className="absolute inset-0 bg-brand-bg-deep/80" />
+              </>
+            )}
+
+            {/* Floating Album Art Sleeve & Spinning Vinyl Composition */}
+            <div className="relative z-0 flex flex-col items-center justify-center opacity-40 hover:opacity-75 transition-opacity duration-700">
+              <div className="relative flex items-center justify-center">
+                {/* Vinyl Record that spins and smoothly emerges from behind sleeve */}
+                <div
+                  className={`w-64 h-64 md:w-80 md:h-80 rounded-full border-8 border-slate-900/90 bg-gradient-to-br from-neutral-900 via-neutral-950 to-black shadow-2xl flex items-center justify-center transition-transform duration-1000 ${
+                    isPlaying ? 'translate-x-16 md:translate-x-24 animate-spin' : 'translate-x-0'
+                  }`}
+                  style={{ animationDuration: '14s' }}
+                >
+                  {/* Vinyl Grooves */}
+                  <div className="absolute inset-4 rounded-full border border-neutral-800/60 pointer-events-none" />
+                  <div className="absolute inset-8 rounded-full border border-neutral-800/40 pointer-events-none" />
+                  <div className="absolute inset-12 rounded-full border border-neutral-800/30 pointer-events-none" />
+
+                  {/* Vinyl Center Label */}
+                  <div className="w-24 h-24 md:w-28 md:h-28 rounded-full border-4 border-neutral-800 bg-brand-surface flex items-center justify-center overflow-hidden shadow-inner">
+                    {coverUrl ? (
+                      <img src={coverUrl} alt="" className="w-full h-full object-cover" />
+                    ) : (
+                      <div className="w-full h-full bg-gradient-to-tr from-brand-yellow to-brand-orange flex items-center justify-center">
+                        <Disc3 className="w-10 h-10 text-brand-bg-deep" />
+                      </div>
+                    )}
+                    {/* Spindle hole */}
+                    <div className="absolute w-4 h-4 rounded-full bg-neutral-950 border border-neutral-700" />
+                  </div>
                 </div>
+
+                {/* Album Jacket / Cover Sleeve (Front) */}
+                <div className="relative z-10 w-64 h-64 md:w-80 md:h-80 rounded-2xl overflow-hidden bg-brand-surface/90 border-2 border-brand-yellow/30 shadow-[0_20px_60px_rgba(0,0,0,0.8)] -translate-x-12 md:-translate-x-16">
+                  {coverUrl ? (
+                    <img
+                      src={coverUrl}
+                      alt={track.title}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full bg-gradient-to-br from-brand-purple/70 via-brand-surface to-brand-bg-deep flex flex-col items-center justify-center p-6 text-center">
+                      <div className="w-16 h-16 rounded-2xl bg-brand-yellow/20 border border-brand-yellow/40 flex items-center justify-center mb-4">
+                        <Music className="w-8 h-8 text-brand-yellow" />
+                      </div>
+                      <span className="text-white font-black text-lg line-clamp-2">{track.title}</span>
+                      <span className="text-brand-muted text-xs font-semibold mt-1">{track.artist}</span>
+                    </div>
+                  )}
+                  {/* Subtle glossy sheen overlay */}
+                  <div className="absolute inset-0 bg-gradient-to-tr from-black/40 via-transparent to-white/10 pointer-events-none" />
+                </div>
+              </div>
+
+              {/* Animated Audio Equalizer Bars */}
+              <div className="flex items-center gap-1.5 mt-6">
+                {[40, 75, 55, 90, 65, 80, 50, 95, 70, 85, 60, 90, 45].map((h, i) => (
+                  <span
+                    key={i}
+                    className={`w-1 rounded-full bg-brand-yellow/70 transition-all ${
+                      isPlaying ? 'animate-pulse' : 'h-2'
+                    }`}
+                    style={{
+                      height: isPlaying ? `${Math.max(8, h * 0.35)}px` : '4px',
+                      animationDelay: `${i * 120}ms`,
+                      animationDuration: '600ms',
+                    }}
+                  />
+                ))}
               </div>
             </div>
           </div>

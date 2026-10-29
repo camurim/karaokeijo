@@ -67,6 +67,7 @@ class Track(Base):
     media_type: Mapped[str] = mapped_column(String(30), nullable=False, default=MediaType.LOCAL_AUDIO.value)
     media_path_or_url: Mapped[str] = mapped_column(Text, nullable=False)
     lyrics_lrc: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    cover_image_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     duration: Mapped[Optional[float]] = mapped_column(Float, nullable=True)  # Duration in seconds
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 

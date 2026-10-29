@@ -225,6 +225,29 @@ class TestKaraokeijoFullAPI(unittest.TestCase):
             pong = websocket.receive_json()
             self.assertEqual(pong["type"], "PONG")
 
+    def test_08_admin_get_qrcode_and_delete_participant(self):
+        # Create temporary participant
+        res = self.client.post(
+            "/api/admin/participants",
+            json={"name": "Temp Delete", "session_id": "temp_delete_sess"},
+        )
+        self.assertEqual(res.status_code, 201)
+        p_id = res.json()["id"]
+
+        # Get QR code for existing participant
+        qr_res = self.client.get(f"/api/admin/participants/{p_id}/qrcode")
+        self.assertEqual(qr_res.status_code, 200)
+        self.assertEqual(qr_res.json()["id"], p_id)
+        self.assertTrue(qr_res.json()["qr_code_base64"].startswith("data:image/png;base64,"))
+
+        # Delete participant
+        del_res = self.client.delete(f"/api/admin/participants/{p_id}")
+        self.assertEqual(del_res.status_code, 204)
+
+        # Confirm 404 on deleted participant
+        get_res = self.client.get(f"/api/admin/participants/{p_id}/qrcode")
+        self.assertEqual(get_res.status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

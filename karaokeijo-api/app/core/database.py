@@ -1,6 +1,6 @@
 import os
 from typing import Generator
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
 from app.core.config import settings
 
@@ -36,8 +36,19 @@ def get_db() -> Generator[Session, None, None]:
 
 
 def init_db() -> None:
-    """Create all database tables defined in models."""
+    """Create all database tables defined in models and run schema migrations."""
     # Import models here to ensure they are registered with Base.metadata
     from app.models import models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
+
+    # Automatic schema migration for existing SQLite database
+    try:
+        with engine.connect() as conn:
+            columns_info = conn.execute(text("PRAGMA table_info(tracks)")).fetchall()
+            existing_columns = [col[1] for col in columns_info]
+            if "cover_image_url" not in existing_columns:
+                conn.execute(text("ALTER TABLE tracks ADD COLUMN cover_image_url TEXT"))
+                conn.commit()
+    except Exception as e:
+        print(f"[DB migration] Error checking/adding cover_image_url: {e}")

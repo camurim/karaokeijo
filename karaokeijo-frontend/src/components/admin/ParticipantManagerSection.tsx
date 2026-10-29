@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { UserPlus, QrCode, Users, Sparkles, CheckCircle2 } from 'lucide-react';
+import { UserPlus, QrCode, Users, Sparkles, CheckCircle2, Trash2 } from 'lucide-react';
 import type { Participant } from '../../types';
 import { ParticipantAvatar } from '../brand/BrandLogo';
 
@@ -68,7 +68,18 @@ export const ParticipantManagerSection: React.FC<ParticipantManagerSectionProps>
   };
 
   // Helper to re-generate/view QR Code for an existing participant
-  const handleViewExistingQR = (p: Participant) => {
+  const handleViewExistingQR = async (p: Participant) => {
+    try {
+      const res = await fetch(`/api/admin/participants/${p.id}/qrcode`);
+      if (res.ok) {
+        const data = await res.json();
+        onShowQRCode(p, data.mobile_url, data.qr_code_base64);
+        return;
+      }
+    } catch (err) {
+      console.error('Erro ao obter QR Code do participante:', err);
+    }
+
     const token = p.token || p.session_id;
     const mobileUrl = `${window.location.origin}/mobile?token=${token}`;
     onShowQRCode(
@@ -76,6 +87,26 @@ export const ParticipantManagerSection: React.FC<ParticipantManagerSectionProps>
       mobileUrl,
       `data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y="50" font-size="12">QR:${p.name}</text></svg>`
     );
+  };
+
+  const handleDeleteParticipant = async (p: Participant) => {
+    if (!confirm(`Deseja realmente excluir o participante "${p.name}"?`)) return;
+
+    try {
+      const res = await fetch(`/api/admin/participants/${p.id}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        setSuccessMessage(`Participante "${p.name}" excluído com sucesso.`);
+        setParticipants((prev) => prev.filter((item) => item.id !== p.id));
+      } else {
+        const err = await res.json().catch(() => ({}));
+        alert(err.detail || 'Erro ao excluir participante.');
+      }
+    } catch (err) {
+      console.error('Erro ao excluir participante:', err);
+      alert('Erro de conexão ao excluir participante.');
+    }
   };
 
   return (
@@ -160,13 +191,22 @@ export const ParticipantManagerSection: React.FC<ParticipantManagerSectionProps>
                   </div>
                 </div>
 
-                <button
-                  onClick={() => handleViewExistingQR(p)}
-                  className="p-2.5 rounded-xl bg-brand-surface hover:bg-brand-surface-light text-brand-yellow border border-brand-purple/40 hover:border-brand-yellow/60 transition-colors cursor-pointer shrink-0"
-                  title="Ver QR Code"
-                >
-                  <QrCode className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    onClick={() => handleViewExistingQR(p)}
+                    className="p-2.5 rounded-xl bg-brand-surface hover:bg-brand-surface-light text-brand-yellow border border-brand-purple/40 hover:border-brand-yellow/60 transition-colors cursor-pointer"
+                    title="Ver QR Code"
+                  >
+                    <QrCode className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={() => handleDeleteParticipant(p)}
+                    className="p-2.5 rounded-xl bg-brand-surface hover:bg-red-500/10 text-brand-muted hover:text-red-400 border border-brand-purple/40 hover:border-red-500/40 transition-colors cursor-pointer"
+                    title="Excluir participante"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>

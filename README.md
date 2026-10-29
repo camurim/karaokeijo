@@ -11,7 +11,13 @@ Plataforma completa de Karaokê interativo para eventos e festas, composta por:
 
 ## 🐳 Executando com Docker Compose
 
-Suba todo o ecossistema (MinIO com bucket automático, API FastAPI e Frontend Nginx) com um único comando na raiz do projeto:
+1. Configure o arquivo `.env` com o IP da sua máquina na rede local (para que os celulares consigam ler o QR Code):
+```bash
+cp .env.example .env
+# Edite MOBILE_BASE_URL com o seu IP local (ex: http://192.168.0.45:3000/mobile)
+```
+
+2. Suba todo o ecossistema (MinIO com bucket automático, API FastAPI e Frontend Nginx) com um único comando na raiz do projeto:
 
 ```bash
 docker compose up -d --build
