@@ -62,6 +62,12 @@ def init_db() -> None:
             if "bonus_consensus" not in existing_part_cols:
                 conn.execute(text("ALTER TABLE participants ADD COLUMN bonus_consensus REAL NOT NULL DEFAULT 0.0"))
 
+            # Check quiz_questions table for ai_reviewed
+            quiz_info = conn.execute(text("PRAGMA table_info(quiz_questions)")).fetchall()
+            existing_quiz_cols = [col[1] for col in quiz_info]
+            if "ai_reviewed" not in existing_quiz_cols:
+                conn.execute(text("ALTER TABLE quiz_questions ADD COLUMN ai_reviewed BOOLEAN NOT NULL DEFAULT 0"))
+
             conn.commit()
     except Exception as e:
         print(f"[DB migration] Error during automatic migration: {e}")

@@ -170,6 +170,7 @@ class QuizQuestionBase(BaseModel):
     difficulty: str = Field(default=QuizDifficulty.MEDIUM.value, description="Dificuldade: easy, medium, hard")
     category: str = Field(default="geral", description="Categoria musical ou temática")
     is_manual: bool = Field(default=False, description="Indica se foi cadastrada manualmente")
+    ai_reviewed: bool = Field(default=False, description="Indica se foi revisada por Inteligência Artificial")
 
     @field_validator("options")
     @classmethod
@@ -193,6 +194,7 @@ class QuizQuestionUpdate(BaseModel):
     difficulty: Optional[str] = None
     category: Optional[str] = None
     is_manual: Optional[bool] = None
+    ai_reviewed: Optional[bool] = None
 
     @field_validator("options")
     @classmethod
@@ -305,6 +307,92 @@ class QuizCategoryItem(BaseModel):
 class QuizStoredCategoryItem(BaseModel):
     category: str
     count: int
+
+
+# ==========================================
+# Quiz AI Review & Correction Schemas
+# ==========================================
+class QuizQuestionInput(BaseModel):
+    id: Optional[int] = Field(None, description="ID da questão no banco SQLite (se existente)")
+    question: str = Field(..., min_length=3, description="Enunciado da pergunta a ser revisada")
+    options: List[str] = Field(..., min_length=4, max_length=4, description="Exatamente 4 alternativas de resposta")
+    correct_option_index: int = Field(..., ge=0, le=3, description="Índice da resposta correta (0 a 3)")
+    original_question: Optional[str] = Field(None, description="Enunciado original em inglês (se disponível como contexto mestre)")
+    original_options: Optional[List[str]] = Field(None, description="Alternativas originais em inglês (se disponíveis)")
+    category: Optional[str] = Field(None, description="Categoria temática ou musical")
+    difficulty: Optional[str] = Field(None, description="Dificuldade (easy, medium, hard)")
+
+    @field_validator("options")
+    @classmethod
+    def validate_options_length(cls, v: List[str]) -> List[str]:
+        if len(v) != 4:
+            raise ValueError("O quiz deve conter exatamente 4 alternativas.")
+        for idx, opt in enumerate(v):
+            if not opt or not str(opt).strip():
+                raise ValueError(f"Alternativa {idx + 1} não pode ser vazia.")
+        return [str(opt).strip() for opt in v]
+
+
+class QuizQuestionOutput(BaseModel):
+    id: Optional[int] = Field(None, description="ID da questão correspondente")
+    question: str = Field(..., min_length=3, description="Pergunta revisada e natural em Português do Brasil")
+    options: List[str] = Field(..., min_length=4, max_length=4, description="Alternativas revisadas mantendo as posições originais")
+    correct_option_index: int = Field(..., ge=0, le=3, description="Índice da resposta correta (inalterado em relação à entrada)")
+    explanation: Optional[str] = Field(None, description="Breve justificativa das correções linguísticas e culturais realizadas")
+    category: Optional[str] = Field(None, description="Categoria ajustada ou refinada em Português do Brasil")
+
+
+class QuizReviewBatchResponse(BaseModel):
+    reviewed_questions: List[QuizQuestionOutput] = Field(
+        ..., description="Lista de questões após revisão cultural e linguística"
+    )
+
+
+class QuizComparisonItem(BaseModel):
+    id: Optional[int] = None
+    applied: bool = False
+    before: QuizQuestionInput
+    after: QuizQuestionOutput
+
+
+class QuizAICorrectRequest(BaseModel):
+    question_ids: Optional[List[int]] = Field(
+        None, description="Lista opcional de IDs de questões já salvas no SQLite para revisar"
+    )
+    single_question: Optional[QuizQuestionInput] = Field(
+        None, description="Dados de uma questão avulsa para revisar diretamente"
+    )
+    auto_apply: bool = Field(
+        False, description="Se True, aplica e salva diretamente as alterações no banco SQLite"
+    )
+
+
+class QuizAICorrectResponse(BaseModel):
+    success: bool = True
+    auto_applied: bool
+    total_processed: int
+    items: List[QuizComparisonItem]
+    message: str
+
+
+class QuizBatchAICleanRequest(BaseModel):
+    batch_size: int = Field(5, ge=1, le=20, description="Tamanho do lote por chamada à IA")
+    max_questions: Optional[int] = Field(
+        None, ge=1, le=200, description="Limite máximo total de questões a processar nesta requisição"
+    )
+    delay_between_batches: float = Field(
+        0.5, ge=0.0, le=10.0, description="Delay em segundos entre chamadas de lotes sucessivos"
+    )
+
+
+class QuizBatchAICleanResponse(BaseModel):
+    total_found: int = Field(..., description="Total de questões externas não revisadas encontradas")
+    total_cleaned: int = Field(..., description="Total de questões revisadas e atualizadas com sucesso")
+    remaining_unreviewed: int = Field(..., description="Total de questões que ainda permanecem sem revisão")
+    message: str
+    items: List[QuizComparisonItem] = Field(
+        default_factory=list, description="Lista comparativa das alterações realizadas"
+    )
 
 
 # ==========================================
