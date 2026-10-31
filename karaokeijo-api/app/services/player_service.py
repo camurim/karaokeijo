@@ -6,16 +6,39 @@ from app.core.database import SessionLocal
 from app.core.minio_client import minio_service
 from app.core.websocket_manager import ws_manager
 from app.models.models import (
+    GameMode,
+    GameSession,
+    GameState,
     MediaType,
     Participant,
     QueueItem,
     QueueStatus,
+    QuizQuestion,
     Score,
     SelectionMode,
     SessionSetting,
     Track,
     Vote,
 )
+
+
+def get_or_create_game_session(db: Session) -> GameSession:
+    """Retorna a sessão de jogo ativa ou cria uma nova com os parâmetros padrão."""
+    session = db.query(GameSession).filter(GameSession.is_active == True).first()
+    if not session:
+        session = GameSession(
+            is_active=True,
+            game_mode=GameMode.INFINITE.value,
+            championship_submode=None,
+            total_songs_limit=10,
+            songs_played_count=0,
+            selection_mode=SelectionMode.RANDOM.value,
+            state=GameState.IDLE.value,
+        )
+        db.add(session)
+        db.commit()
+        db.refresh(session)
+    return session
 
 
 def get_or_create_settings(db: Session) -> SessionSetting:
@@ -317,6 +340,11 @@ def calculate_leaderboard(db: Session) -> List[Dict[str, Any]]:
             or 0
         )
 
+        music_score = round(p.score_music if p.score_music > 0 else avg_score, 1)
+        quiz_score = round(p.score_quiz, 1)
+        bonus_consensus = round(getattr(p, "bonus_consensus", 0.0) or 0.0, 1)
+        combined_total = round(p.total_score if p.total_score > 0 else (music_score + quiz_score + bonus_consensus), 1)
+
         results.append({
             "participant_id": p.id,
             "name": p.name,
@@ -324,11 +352,14 @@ def calculate_leaderboard(db: Session) -> List[Dict[str, Any]]:
             "songs_performed": songs_performed,
             "total_evaluations": total_scores,
             "average_score": round(avg_score, 1),
-            "total_points": round(total_points, 1),
+            "score_music": music_score,
+            "score_quiz": quiz_score,
+            "bonus_consensus": bonus_consensus,
+            "total_points": combined_total,
         })
 
-    # Sort primarily by average_score descending, secondarily by total_points
-    results.sort(key=lambda x: (x["average_score"], x["total_points"]), reverse=True)
+    # Sort primarily by total_points descending, secondarily by average_score
+    results.sort(key=lambda x: (x["total_points"], x["average_score"]), reverse=True)
 
     # Assign ranks
     for index, item in enumerate(results, start=1):

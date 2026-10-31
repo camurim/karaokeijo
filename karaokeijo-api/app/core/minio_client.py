@@ -1,6 +1,7 @@
 from datetime import timedelta
-from typing import Optional
+from typing import Any, Dict, List, Optional
 import os
+import json
 import mimetypes
 from minio import Minio
 from minio.error import S3Error
@@ -57,12 +58,38 @@ class MinioService:
             )
         return self._client
 
+    def set_public_read_policy(self, bucket_name: Optional[str] = None) -> None:
+        """Applies a public read policy to the bucket for direct browser streaming."""
+        target_bucket = bucket_name or self.bucket_name
+        policy = {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": {"AWS": ["*"]},
+                    "Action": ["s3:GetBucketLocation", "s3:ListBucket"],
+                    "Resource": [f"arn:aws:s3:::{target_bucket}"],
+                },
+                {
+                    "Effect": "Allow",
+                    "Principal": {"AWS": ["*"]},
+                    "Action": ["s3:GetObject"],
+                    "Resource": [f"arn:aws:s3:::{target_bucket}/*"],
+                },
+            ],
+        }
+        try:
+            self.client.set_bucket_policy(target_bucket, json.dumps(policy))
+        except Exception:
+            pass
+
     def ensure_bucket_exists(self, bucket_name: Optional[str] = None) -> bool:
         """Checks if bucket exists and creates it if missing."""
         target_bucket = bucket_name or self.bucket_name
         try:
             if not self.client.bucket_exists(target_bucket):
                 self.client.make_bucket(target_bucket)
+                self.set_public_read_policy(target_bucket)
             return True
         except S3Error as e:
             # MinIO might not be available or credentials invalid
@@ -133,6 +160,69 @@ class MinioService:
             response_headers=response_headers,
         )
 
+    def generate_presigned_upload_url(
+        self,
+        object_name: str,
+        content_type: str = "application/octet-stream",
+        expires_minutes: int = 15,
+        bucket_name: Optional[str] = None,
+    ) -> str:
+        """
+        Generates a Presigned PUT URL for direct client upload to MinIO.
+        Ensures bucket existence and returns the presigned upload URL.
+
+        :param object_name: Normalized object key in MinIO (e.g. tracks/nacionais/audio/uuid_song.mp3)
+        :param content_type: MIME type of the file
+        :param expires_minutes: Expiration duration in minutes (default 15 min)
+        :param bucket_name: Target bucket (defaults to settings.MINIO_BUCKET_NAME)
+        :return: Presigned PUT URL string
+        """
+        target_bucket = bucket_name or self.bucket_name
+        duration = timedelta(minutes=expires_minutes)
+
+        try:
+            self.ensure_bucket_exists(target_bucket)
+            url = self.client.get_presigned_url(
+                method="PUT",
+                bucket_name=target_bucket,
+                object_name=object_name,
+                expires=duration,
+            )
+            return url
+        except Exception as e:
+            raise RuntimeError(f"Falha ao gerar URL pré-assinada de upload para '{object_name}': {e}") from e
+
+    def stat_object(self, object_name: str, bucket_name: Optional[str] = None):
+        """Retrieves metadata of an object or raises an exception if not found."""
+        target_bucket = bucket_name or self.bucket_name
+        return self.client.stat_object(target_bucket, object_name)
+
+    def object_exists(self, object_name: str, bucket_name: Optional[str] = None) -> bool:
+        """Checks whether an object exists in MinIO."""
+        try:
+            self.stat_object(object_name, bucket_name=bucket_name)
+            return True
+        except Exception:
+            return False
+
+    def list_folders(self, prefix: str = "tracks/", bucket_name: Optional[str] = None) -> List[str]:
+        """Lists directory prefixes/folders found under the prefix in MinIO."""
+        target_bucket = bucket_name or self.bucket_name
+        folders = set()
+        try:
+            self.ensure_bucket_exists(target_bucket)
+            objects = self.client.list_objects(target_bucket, prefix=prefix, recursive=True)
+            for obj in objects:
+                clean_name = obj.object_name
+                if clean_name.startswith(prefix):
+                    rel = clean_name[len(prefix):].lstrip("/")
+                    parts = rel.split("/")
+                    if len(parts) >= 1 and parts[0]:
+                        folders.add(parts[0])
+        except Exception:
+            pass
+        return sorted(list(folders))
+
 
 # Global service instance
 minio_service = MinioService()
@@ -141,3 +231,17 @@ minio_service = MinioService()
 def get_media_url(object_name: str, expires_seconds: int = 3600) -> str:
     """Helper shortcut function to get a presigned URL for audio, video or .lrc files."""
     return minio_service.get_media_presigned_url(object_name=object_name, expires_seconds=expires_seconds)
+
+
+def generate_presigned_upload_url(
+    object_name: str,
+    content_type: str = "application/octet-stream",
+    expires_minutes: int = 15,
+) -> str:
+    """Helper shortcut function to generate a presigned PUT upload URL."""
+    return minio_service.generate_presigned_upload_url(
+        object_name=object_name,
+        content_type=content_type,
+        expires_minutes=expires_minutes,
+    )
+

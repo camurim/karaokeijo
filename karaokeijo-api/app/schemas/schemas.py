@@ -1,7 +1,36 @@
 from datetime import datetime
-from typing import List, Optional
-from pydantic import BaseModel, ConfigDict, Field
-from app.models.models import MediaType, QueueStatus, SelectionMode
+from typing import Any, Dict, List, Optional
+import enum
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from app.models.models import (
+    ChampionshipSubmode,
+    GameMode,
+    GameState,
+    MediaType,
+    QueueStatus,
+    QuizDifficulty,
+    SelectionMode,
+)
+
+
+# ==========================================
+# WebSocket Event Types
+# ==========================================
+class WebSocketEventType(str, enum.Enum):
+    STATE_CHANGE = "STATE_CHANGE"
+    TRACK_STARTED = "TRACK_STARTED"
+    OPEN_SCORING = "OPEN_SCORING"
+    SCORE_RESULT = "SCORE_RESULT"
+    QUIZ_QUESTION = "QUIZ_QUESTION"
+    QUIZ_RESULT = "QUIZ_RESULT"
+    GAME_OVER = "GAME_OVER"
+    INITIAL_STATE = "INITIAL_STATE"
+    SCORE_SUBMITTED = "SCORE_SUBMITTED"
+    LEADERBOARD_UPDATED = "LEADERBOARD_UPDATED"
+    VOTE_REGISTERED = "VOTE_REGISTERED"
+    QUEUE_UPDATED = "QUEUE_UPDATED"
+    SETTINGS_CHANGED = "SETTINGS_CHANGED"
+    ERROR = "ERROR"
 
 
 # ==========================================
@@ -9,23 +38,289 @@ from app.models.models import MediaType, QueueStatus, SelectionMode
 # ==========================================
 class ParticipantBase(BaseModel):
     name: str = Field(..., min_length=1, max_length=100, description="Nome do participante")
-    session_id: str = Field(..., min_length=1, max_length=128, description="Identificador único da sessão/dispositivo")
-    token: Optional[str] = Field(None, max_length=256, description="Token de autenticação/acesso se aplicável")
+    session_id: Optional[str] = Field(None, max_length=128, description="Identificador único da sessão/dispositivo")
+    token: Optional[str] = Field(None, max_length=256, description="Token de autenticação/acesso do participante")
+    score_music: float = Field(0.0, description="Pontuação acumulada ou média musical")
+    score_quiz: float = Field(0.0, description="Pontuação acumulada no quiz")
+    bonus_consensus: float = Field(0.0, description="Bônus acumulado por aproximação da mediana (+2 por acerto)")
+    total_score: float = Field(0.0, description="Pontuação total combinada")
     is_active: bool = Field(True, description="Se o participante está ativo na sessão")
 
 
 class ParticipantCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
-    session_id: str = Field(..., min_length=1, max_length=128)
+    session_id: Optional[str] = Field(None, max_length=128)
     token: Optional[str] = Field(None, max_length=256)
 
 
 class ParticipantUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=100)
     is_active: Optional[bool] = None
+    score_music: Optional[float] = None
+    score_quiz: Optional[float] = None
+    bonus_consensus: Optional[float] = None
+    total_score: Optional[float] = None
 
 
-class ParticipantRead(ParticipantBase):
+class ParticipantRead(BaseModel):
+    id: int
+    name: str
+    session_id: str
+    token: Optional[str] = None
+    score_music: float = 0.0
+    score_quiz: float = 0.0
+    bonus_consensus: float = 0.0
+    total_score: float = 0.0
+    is_active: bool
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+# ==========================================
+# GameSession Schemas
+# ==========================================
+class GameSessionBase(BaseModel):
+    game_mode: GameMode = Field(
+        default=GameMode.INFINITE,
+        description="Modo de jogo: 'infinite' ou 'championship'",
+    )
+    championship_submode: Optional[ChampionshipSubmode] = Field(
+        None,
+        description="Submodo do campeonato ('music_only', 'music_quiz') — nulo se modo infinito",
+    )
+    total_songs_limit: int = Field(
+        default=10,
+        ge=1,
+        le=200,
+        description="Quantidade limite de músicas para o campeonato",
+    )
+    songs_played_count: int = Field(
+        default=0,
+        ge=0,
+        description="Contador de músicas já cantadas na sessão",
+    )
+    selection_mode: SelectionMode = Field(
+        default=SelectionMode.RANDOM,
+        description="Modo de escolha ('random' ou 'voting')",
+    )
+    state: GameState = Field(
+        default=GameState.IDLE,
+        description="Estado atual do jogo ('idle', 'song_selection', 'playing', 'scoring_song', 'quiz', 'game_over')",
+    )
+    is_active: bool = Field(True, description="Indica se a sessão está ativa")
+
+
+class GameSessionCreate(BaseModel):
+    game_mode: GameMode = Field(default=GameMode.INFINITE)
+    championship_submode: Optional[ChampionshipSubmode] = None
+    total_songs_limit: int = Field(default=10, ge=1, le=200)
+    selection_mode: SelectionMode = Field(default=SelectionMode.RANDOM)
+
+    @model_validator(mode="after")
+    def validate_championship_submode(self) -> "GameSessionCreate":
+        if self.game_mode == GameMode.CHAMPIONSHIP and self.championship_submode is None:
+            self.championship_submode = ChampionshipSubmode.MUSIC_ONLY
+        elif self.game_mode == GameMode.INFINITE:
+            self.championship_submode = None
+        return self
+
+
+class GameSessionUpdate(BaseModel):
+    is_active: Optional[bool] = None
+    game_mode: Optional[GameMode] = None
+    championship_submode: Optional[ChampionshipSubmode] = None
+    total_songs_limit: Optional[int] = Field(None, ge=1, le=200)
+    songs_played_count: Optional[int] = Field(None, ge=0)
+    selection_mode: Optional[SelectionMode] = None
+    state: Optional[GameState] = None
+    current_track_id: Optional[int] = None
+    current_queue_item_id: Optional[int] = None
+    current_question_id: Optional[int] = None
+
+
+class GameSessionRead(GameSessionBase):
+    id: int
+    current_track_id: Optional[int] = None
+    current_queue_item_id: Optional[int] = None
+    current_question_id: Optional[int] = None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+# ==========================================
+# QuizQuestion Schemas
+# ==========================================
+class QuizQuestionBase(BaseModel):
+    question: str = Field(..., min_length=3, description="Enunciado da pergunta de quiz")
+    options: List[str] = Field(
+        ...,
+        min_length=4,
+        max_length=4,
+        description="Lista JSON contendo exatamente 4 alternativas",
+    )
+    correct_option_index: int = Field(
+        ...,
+        ge=0,
+        le=3,
+        description="Índice da alternativa correta (0 a 3)",
+    )
+    difficulty: str = Field(default=QuizDifficulty.MEDIUM.value, description="Dificuldade: easy, medium, hard")
+    category: str = Field(default="geral", description="Categoria musical ou temática")
+    is_manual: bool = Field(default=False, description="Indica se foi cadastrada manualmente")
+
+    @field_validator("options")
+    @classmethod
+    def validate_options_length(cls, v: List[str]) -> List[str]:
+        if len(v) != 4:
+            raise ValueError("O quiz deve conter exatamente 4 alternativas.")
+        for idx, opt in enumerate(v):
+            if not opt or not str(opt).strip():
+                raise ValueError(f"Alternativa {idx + 1} não pode ser vazia.")
+        return [str(opt).strip() for opt in v]
+
+
+class QuizQuestionCreate(QuizQuestionBase):
+    pass
+
+
+class QuizQuestionUpdate(BaseModel):
+    question: Optional[str] = Field(None, min_length=3)
+    options: Optional[List[str]] = Field(None, min_length=4, max_length=4)
+    correct_option_index: Optional[int] = Field(None, ge=0, le=3)
+    difficulty: Optional[str] = None
+    category: Optional[str] = None
+    is_manual: Optional[bool] = None
+
+    @field_validator("options")
+    @classmethod
+    def validate_options_length(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+        if v is not None:
+            if len(v) != 4:
+                raise ValueError("O quiz deve conter exatamente 4 alternativas.")
+            for idx, opt in enumerate(v):
+                if not opt or not str(opt).strip():
+                    raise ValueError(f"Alternativa {idx + 1} não pode ser vazia.")
+            return [str(opt).strip() for opt in v]
+        return v
+
+
+class QuizQuestionRead(QuizQuestionBase):
+    id: int
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class QuizQuestionPublic(BaseModel):
+    """Schema público transmitido aos celulares e telão (oculta a resposta correta)."""
+    id: int
+    question: str
+    options: List[str]
+    difficulty: str
+    category: str
+    time_limit_seconds: int = 15
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+# ==========================================
+# QuizAnswer Schemas
+# ==========================================
+class QuizAnswerBase(BaseModel):
+    session_id: int
+    question_id: int
+    participant_id: int
+    selected_option_index: int = Field(..., ge=0, le=3)
+    response_time_ms: Optional[float] = Field(None, ge=0)
+
+
+class QuizAnswerCreate(BaseModel):
+    question_id: int
+    selected_option_index: int = Field(..., ge=0, le=3)
+    response_time_ms: Optional[float] = Field(None, ge=0)
+
+
+class QuizAnswerRead(BaseModel):
+    id: int
+    session_id: int
+    question_id: int
+    participant_id: int
+    answered_at: datetime
+    is_correct: bool
+    selected_option_index: Optional[int] = None
+    response_time_ms: Optional[float] = None
+    points_awarded: float = 0.0
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class QuizAnswerSubmissionResult(BaseModel):
+    status: str = Field(..., description="'winner', 'late', 'incorrect' ou 'error'")
+    message: str
+    points_awarded: float = 0.0
+    is_correct: bool = False
+    question_id: int
+    winner_name: Optional[str] = None
+    total_score: float = 0.0
+
+
+class ExternalQuizFetchRequest(BaseModel):
+    amount: int = Field(10, ge=1, le=50, description="Quantidade de perguntas a importar")
+    category: Optional[str] = Field(None, description="Filtro opcional de categoria (ID numérico ou slug OpenTDB)")
+    difficulty: Optional[str] = Field(None, description="easy, medium, hard")
+    translate: bool = Field(True, description="Se True, traduz automaticamente as perguntas e opções")
+    target_lang: str = Field("pt", description="Idioma de destino da tradução (ex: 'pt', 'es')")
+
+
+class ExternalQuizFetchResponse(BaseModel):
+    imported_count: int
+    source: str
+    message: str
+    questions: List[QuizQuestionRead] = []
+
+
+class QuizTranslateRequest(BaseModel):
+    target_lang: str = Field("pt", description="Código do idioma de destino (ex: 'pt', 'es', 'en')")
+    source_lang: str = Field("auto", description="Código do idioma de origem (ex: 'auto', 'en')")
+    question_ids: Optional[List[int]] = Field(None, description="Lista opcional de IDs de perguntas para traduzir; se vazio, traduz todas")
+    batch_size: int = Field(5, ge=1, le=25, description="Tamanho do lote de envio assíncrono controlado")
+
+
+class QuizTranslateResponse(BaseModel):
+    translated_count: int
+    target_lang: str
+    message: str
+    questions: Optional[List[QuizQuestionRead]] = []
+
+
+class QuizCategoryItem(BaseModel):
+    id: str
+    name_en: str
+    name_pt: str
+
+
+class QuizStoredCategoryItem(BaseModel):
+    category: str
+    count: int
+
+
+# ==========================================
+# Score Schemas
+# ==========================================
+class ScoreBase(BaseModel):
+    queue_item_id: int
+    participant_id: int = Field(..., description="ID do participante avaliador")
+    score_value: float = Field(..., ge=0.0, le=100.0, description="Nota de 0 a 100")
+
+
+class ScoreCreate(ScoreBase):
+    pass
+
+
+class ScoreRead(ScoreBase):
     id: int
     created_at: datetime
 
@@ -135,27 +430,7 @@ class QueueItemRead(BaseModel):
 
 
 # ==========================================
-# Score Schemas
-# ==========================================
-class ScoreBase(BaseModel):
-    queue_item_id: int
-    participant_id: int = Field(..., description="ID do participante avaliador")
-    score_value: float = Field(..., ge=0.0, le=100.0, description="Nota de 0 a 100")
-
-
-class ScoreCreate(ScoreBase):
-    pass
-
-
-class ScoreRead(ScoreBase):
-    id: int
-    created_at: datetime
-
-    model_config = ConfigDict(from_attributes=True)
-
-
-# ==========================================
-# SessionSetting Schemas
+# SessionSetting Schemas (Legacy Support)
 # ==========================================
 class SessionSettingBase(BaseModel):
     selection_mode: SelectionMode = Field(
@@ -199,7 +474,98 @@ class VoteRead(VoteBase):
 
 
 # ==========================================
-# MinIO Helper Schemas
+# WebSocket Broadcast Payloads
+# ==========================================
+class WebSocketMessage(BaseModel):
+    event: str
+    data: Any = None
+
+
+class StateChangePayload(BaseModel):
+    previous_state: Optional[str] = None
+    current_state: str
+    session_id: int
+    game_mode: str
+    songs_played_count: int
+    total_songs_limit: int
+    details: Optional[Dict[str, Any]] = None
+
+
+class TrackStartedPayload(BaseModel):
+    queue_item_id: int
+    track_id: int
+    title: str
+    artist: str
+    media_type: str
+    streaming_url: Optional[str] = None
+    cover_url: Optional[str] = None
+    lyrics_lrc: Optional[str] = None
+    duration: Optional[float] = None
+    singer: Dict[str, Any]
+
+
+class OpenScoringPayload(BaseModel):
+    queue_item_id: int
+    track_id: int
+    track_title: str
+    artist: str
+    singer_id: int
+    singer_name: str
+    min_score: float = 0.0
+    max_score: float = 100.0
+    duration_seconds: int = 30
+
+
+class ConsensusWinner(BaseModel):
+    participant_id: int
+    name: str
+    submitted_score: float
+    diff_from_median: float
+    bonus_awarded: float = 2.0
+
+
+class ScoreResultPayload(BaseModel):
+    queue_item_id: int
+    track_title: str
+    singer_id: int
+    singer_name: str
+    median_score: float
+    total_evaluations: int
+    raw_scores: List[float] = []
+    consensus_bonus_winners: List[ConsensusWinner] = []
+    bonus_points_awarded: float = 2.0
+    timestamp: str
+
+
+class QuizQuestionPayload(BaseModel):
+    question_id: int
+    question: str
+    options: List[str]
+    difficulty: str
+    category: str
+    time_limit_seconds: int = 15
+    timestamp: str
+
+
+class QuizResultPayload(BaseModel):
+    question_id: int
+    correct_option_index: int
+    correct_option_text: str
+    fastest_participant: Optional[Dict[str, Any]] = None
+    scores_update: List[Dict[str, Any]]
+
+
+class GameOverPayload(BaseModel):
+    session_id: int
+    champion: Dict[str, Any]
+    podium: List[Dict[str, Any]]
+    total_songs_played: int
+    leaderboard: List[Dict[str, Any]]
+    session_summary: Optional[Dict[str, Any]] = None
+
+
+# ==========================================
+# MinIO & Flow Schemas
 # ==========================================
 class PresignedUrlRequest(BaseModel):
     object_name: str = Field(..., description="Nome/caminho do arquivo no bucket MinIO")
@@ -212,14 +578,15 @@ class PresignedUrlResponse(BaseModel):
     expires_in_seconds: int
 
 
-# ==========================================
-# Specialized Flow Schemas (Admin, Mobile & Player)
-# ==========================================
 class ParticipantWithQRCodeResponse(BaseModel):
     id: int
     name: str
     session_id: str
     token: str
+    score_music: float = 0.0
+    score_quiz: float = 0.0
+    bonus_consensus: float = 0.0
+    total_score: float = 0.0
     is_active: bool
     created_at: datetime
     mobile_url: str
@@ -264,5 +631,44 @@ class LeaderboardItem(BaseModel):
     songs_performed: int
     total_evaluations: int
     average_score: float
+    score_music: float = 0.0
+    score_quiz: float = 0.0
+    bonus_consensus: float = 0.0
     total_points: float
+
+
+# ==========================================
+# Direct Media Upload Schemas (MinIO)
+# ==========================================
+class FileCategory(str, enum.Enum):
+    AUDIO = "audio"
+    VIDEO = "video"
+    LYRICS = "lyrics"
+
+
+class MediaUploadRequest(BaseModel):
+    filename: str = Field(..., min_length=1, description="Nome do arquivo original (ex: 'musica.mp3')")
+    content_type: str = Field(..., description="MIME content-type (ex: 'audio/mpeg', 'video/mp4')")
+    folder: str = Field("geral", description="Pasta de destino (ex: 'nacionais', 'rock', 'geral' ou aninhada)")
+    file_category: FileCategory = Field(FileCategory.AUDIO, description="Categoria do arquivo ('audio', 'video', 'lyrics')")
+
+
+class MediaUploadResponse(BaseModel):
+    upload_url: str = Field(..., description="URL Pré-assinada HTTP PUT para upload direto no MinIO")
+    object_key: str = Field(..., description="Caminho final normalizado do objeto no bucket")
+    expires_in_seconds: int = Field(900, description="Tempo de expiração da URL em segundos (padrão 15 min)")
+
+
+class MediaConfirmUploadRequest(BaseModel):
+    object_key: str = Field(..., min_length=1, description="Chave do objeto gravado no MinIO")
+    title: Optional[str] = Field(None, description="Título da música (se vazio, inferido do nome do arquivo)")
+    artist: Optional[str] = Field(None, description="Artista da música (se vazio, inferido do nome do arquivo)")
+    media_type: Optional[MediaType] = Field(MediaType.LOCAL_AUDIO, description="Tipo de mídia ('local_audio' ou 'local_video')")
+    duration: Optional[float] = Field(None, description="Duração da faixa em segundos (opcional)")
+    folder: Optional[str] = Field(None, description="Pasta/categoria onde foi alocada")
+    track_id: Optional[int] = Field(None, description="ID opcional de uma faixa existente para vincular letra .lrc")
+
+
+class MediaFoldersResponse(BaseModel):
+    folders: List[str] = Field(default_factory=list, description="Lista de pastas e prefixos catalogados")
 

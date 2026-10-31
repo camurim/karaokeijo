@@ -1,31 +1,65 @@
-import React, { useState } from 'react';
-import { Tv, Smartphone, QrCode, Music, Trophy } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Tv, Smartphone, QrCode, Music, Trophy, HelpCircle, UploadCloud } from 'lucide-react';
 import { MatchControlSection } from '../components/admin/MatchControlSection';
 import { ParticipantManagerSection } from '../components/admin/ParticipantManagerSection';
 import { TrackManagerSection } from '../components/admin/TrackManagerSection';
+import { QuizManagerSection } from '../components/admin/QuizManagerSection';
 import { QRCodeModal } from '../components/admin/QRCodeModal';
+import { MediaUploadModal } from '../components/admin/MediaUploadModal';
 import { BrandLogo } from '../components/brand/BrandLogo';
 import { useKaraokeWebSocket } from '../hooks/useKaraokeWebSocket';
 import type { Participant } from '../types';
 
-type AdminTab = 'match' | 'participants' | 'tracks';
+type AdminTab = 'match' | 'quiz' | 'participants' | 'tracks';
 
 export const AdminPage: React.FC = () => {
   const {
+    session,
+    gameState,
     currentTrack,
     settings,
     leaderboard,
     advanceNextTrack,
     finishCurrentTrack,
+    refreshState,
   } = useKaraokeWebSocket();
 
-  const [activeTab, setActiveTab] = useState<AdminTab>('match');
+  const getInitialTab = (): AdminTab => {
+    if (typeof window !== 'undefined' && window.location.pathname.includes('/quiz')) {
+      return 'quiz';
+    }
+    return 'match';
+  };
+
+  const [activeTab, setActiveTab] = useState<AdminTab>(getInitialTab);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      if (window.location.pathname.includes('/quiz')) {
+        setActiveTab('quiz');
+      } else {
+        setActiveTab('match');
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const handleTabChange = (tab: AdminTab) => {
+    setActiveTab(tab);
+    const newPath = tab === 'quiz' ? '/admin/quiz' : '/admin';
+    window.history.pushState({}, '', newPath);
+  };
 
   // QR Code Modal State
   const [isQRModalOpen, setIsQRModalOpen] = useState(false);
   const [selectedParticipant, setSelectedParticipant] = useState<Participant | null>(null);
   const [mobileUrl, setMobileUrl] = useState('');
   const [qrCodeBase64, setQrCodeBase64] = useState('');
+
+  // Media Direct Upload Modal State
+  const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
 
   const handleShowQRCode = (participant: Participant, url: string, qrBase64: string) => {
     setSelectedParticipant(participant);
@@ -44,6 +78,7 @@ export const AdminPage: React.FC = () => {
           is_voting_active: isVotingActive,
         }),
       });
+      refreshState();
     } catch (err) {
       console.error('Erro ao atualizar configurações:', err);
     }
@@ -63,8 +98,17 @@ export const AdminPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Quick External Links (Telão / Mobile) */}
+        {/* Quick Actions (Upload MinIO / Telão / Mobile) */}
         <div className="flex items-center gap-2.5">
+          <button
+            onClick={() => setIsUploadModalOpen(true)}
+            className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-gradient-to-r from-brand-yellow to-brand-orange hover:from-yellow-400 hover:to-orange-500 text-brand-bg-deep font-black text-xs shadow-md shadow-brand-yellow/20 transition-transform active:scale-95 cursor-pointer"
+            title="Upload Direto de Músicas e Letras para o MinIO"
+          >
+            <UploadCloud className="w-4 h-4 stroke-[2.5]" />
+            <span className="hidden sm:inline">Upload MinIO</span>
+          </button>
+
           <a
             href="/player"
             target="_blank"
@@ -90,10 +134,10 @@ export const AdminPage: React.FC = () => {
       {/* Main Container */}
       <div className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 pb-24 flex flex-col gap-6">
         {/* Navigation Tabs */}
-        <div className="flex items-center gap-2 border-b border-brand-surface pb-3">
+        <div className="flex items-center gap-2 border-b border-brand-surface pb-3 overflow-x-auto scrollbar-none">
           <button
-            onClick={() => setActiveTab('match')}
-            className={`px-5 py-2.5 rounded-2xl font-black text-xs sm:text-sm flex items-center gap-2 transition-all cursor-pointer ${
+            onClick={() => handleTabChange('match')}
+            className={`px-5 py-2.5 rounded-2xl font-black text-xs sm:text-sm flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap ${
               activeTab === 'match'
                 ? 'bg-gradient-to-r from-brand-yellow to-brand-orange text-brand-bg-deep shadow-lg shadow-brand-yellow/30'
                 : 'bg-brand-surface border border-brand-purple/30 text-brand-muted hover:text-white'
@@ -104,8 +148,20 @@ export const AdminPage: React.FC = () => {
           </button>
 
           <button
-            onClick={() => setActiveTab('participants')}
-            className={`px-5 py-2.5 rounded-2xl font-black text-xs sm:text-sm flex items-center gap-2 transition-all cursor-pointer ${
+            onClick={() => handleTabChange('quiz')}
+            className={`px-5 py-2.5 rounded-2xl font-black text-xs sm:text-sm flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap ${
+              activeTab === 'quiz'
+                ? 'bg-gradient-to-r from-brand-yellow to-brand-orange text-brand-bg-deep shadow-lg shadow-brand-yellow/30'
+                : 'bg-brand-surface border border-brand-purple/30 text-brand-muted hover:text-white'
+            }`}
+          >
+            <HelpCircle className="w-4 h-4" />
+            <span>Gestão do Quiz</span>
+          </button>
+
+          <button
+            onClick={() => handleTabChange('participants')}
+            className={`px-5 py-2.5 rounded-2xl font-black text-xs sm:text-sm flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap ${
               activeTab === 'participants'
                 ? 'bg-gradient-to-r from-brand-yellow to-brand-orange text-brand-bg-deep shadow-lg shadow-brand-yellow/30'
                 : 'bg-brand-surface border border-brand-purple/30 text-brand-muted hover:text-white'
@@ -116,8 +172,8 @@ export const AdminPage: React.FC = () => {
           </button>
 
           <button
-            onClick={() => setActiveTab('tracks')}
-            className={`px-5 py-2.5 rounded-2xl font-black text-xs sm:text-sm flex items-center gap-2 transition-all cursor-pointer ${
+            onClick={() => handleTabChange('tracks')}
+            className={`px-5 py-2.5 rounded-2xl font-black text-xs sm:text-sm flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap ${
               activeTab === 'tracks'
                 ? 'bg-gradient-to-r from-brand-yellow to-brand-orange text-brand-bg-deep shadow-lg shadow-brand-yellow/30'
                 : 'bg-brand-surface border border-brand-purple/30 text-brand-muted hover:text-white'
@@ -132,13 +188,18 @@ export const AdminPage: React.FC = () => {
         {activeTab === 'match' && (
           <MatchControlSection
             settings={settings}
+            session={session}
+            gameState={gameState}
             currentTrack={currentTrack}
             leaderboard={leaderboard}
             onAdvanceTrack={advanceNextTrack}
             onFinishTrack={finishCurrentTrack}
             onUpdateSettings={handleUpdateSettings}
+            onRefreshSession={refreshState}
           />
         )}
+
+        {activeTab === 'quiz' && <QuizManagerSection />}
 
         {activeTab === 'participants' && (
           <ParticipantManagerSection onShowQRCode={handleShowQRCode} />
@@ -154,6 +215,16 @@ export const AdminPage: React.FC = () => {
         participant={selectedParticipant}
         mobileUrl={mobileUrl}
         qrCodeBase64={qrCodeBase64}
+      />
+
+      {/* Direct Media Upload Modal to MinIO */}
+      <MediaUploadModal
+        isOpen={isUploadModalOpen}
+        onClose={() => setIsUploadModalOpen(false)}
+        onUploadSuccess={() => {
+          refreshState();
+          setActiveTab('tracks');
+        }}
       />
     </div>
   );

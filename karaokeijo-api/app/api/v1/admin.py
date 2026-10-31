@@ -1,40 +1,77 @@
 import base64
 import io
+import os
+import re
 import uuid
 import httpx
 from pydantic import BaseModel
 from typing import Any, Dict, List, Optional
 from datetime import timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.minio_client import minio_service
 from app.core.websocket_manager import ws_manager
-from app.models.models import Participant, Track, SessionSetting, SelectionMode, MediaType, QueueStatus
+from app.models.models import (
+    GameSession,
+    MediaType,
+    Participant,
+    QueueStatus,
+    QuizQuestion,
+    SelectionMode,
+    SessionSetting,
+    Track,
+)
 from app.schemas.schemas import (
+    ExternalQuizFetchRequest,
+    ExternalQuizFetchResponse,
+    GameSessionCreate,
+    GameSessionRead,
+    LRCLIBLookupResponse,
     ParticipantCreate,
     ParticipantRead,
     ParticipantUpdate,
     ParticipantWithQRCodeResponse,
+    QuizQuestionCreate,
+    QuizQuestionRead,
+    QuizQuestionUpdate,
+    SessionSettingRead,
+    SessionSettingUpdate,
     TrackCreate,
     TrackRead,
     TrackUpdate,
-    SessionSettingRead,
-    SessionSettingUpdate,
-    LRCLIBLookupResponse,
+    FileCategory,
+    MediaConfirmUploadRequest,
+    MediaFoldersResponse,
+    MediaUploadRequest,
+    MediaUploadResponse,
+    QuizTranslateRequest,
+    QuizTranslateResponse,
+    QuizCategoryItem,
+    QuizStoredCategoryItem,
 )
-from app.services.qrcode_service import (
-    generate_secure_token,
-    create_participant_access_payload,
+from app.services.translation_service import (
+    OPENTDB_CATEGORIES,
+    translate_stored_questions,
+)
+from app.services.game_service import (
+    configure_game_session,
+    fetch_external_quiz_questions,
+    get_or_create_game_session,
 )
 from app.services.lrclib_service import lrclib_service
 from app.services.player_service import (
     calculate_leaderboard,
     get_current_playing_track,
     get_or_create_settings,
-    resolve_media_url,
     resolve_cover_url,
+    resolve_media_url,
+)
+from app.services.qrcode_service import (
+    create_participant_access_payload,
+    generate_secure_token,
 )
 
 router = APIRouter(prefix="/api/admin", tags=["Admin"])
@@ -494,3 +531,539 @@ async def update_settings(
     })
 
     return setting
+
+
+# ==========================================
+# 5. Gestão de Perguntas de Quiz (/quiz)
+# ==========================================
+@router.get("/quiz", response_model=List[QuizQuestionRead], summary="Lista perguntas de quiz com filtros e paginação")
+def list_quiz_questions(
+    q: Optional[str] = Query(None, description="Busca por texto no enunciado"),
+    category: Optional[str] = Query(None, description="Filtrar por categoria"),
+    difficulty: Optional[str] = Query(None, description="Filtrar por dificuldade ('easy', 'medium', 'hard')"),
+    is_manual: Optional[bool] = Query(None, description="Filtrar perguntas manuais ou automáticas"),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+):
+    """Retorna perguntas de quiz cadastradas no banco com suporte a filtros e busca."""
+    query = db.query(QuizQuestion)
+    if q:
+        query = query.filter(QuizQuestion.question.ilike(f"%{q.strip()}%"))
+    if category:
+        clean_cat = category.strip()
+        search_terms = {clean_cat}
+        for opentdb_cat in OPENTDB_CATEGORIES:
+            if (
+                clean_cat.lower() == opentdb_cat["id"].lower()
+                or clean_cat.lower() == opentdb_cat["name_pt"].lower()
+                or clean_cat.lower() == opentdb_cat["name_en"].lower()
+            ):
+                search_terms.add(opentdb_cat["name_pt"])
+                search_terms.add(opentdb_cat["name_en"])
+                if ":" in opentdb_cat["name_en"]:
+                    search_terms.add(opentdb_cat["name_en"].split(":", 1)[1].strip())
+                if ":" in opentdb_cat["name_pt"]:
+                    search_terms.add(opentdb_cat["name_pt"].split(":", 1)[1].strip())
+                break
+
+        query = query.filter(
+            or_(*[QuizQuestion.category.ilike(f"%{term}%") for term in search_terms])
+        )
+    if difficulty:
+        query = query.filter(QuizQuestion.difficulty == difficulty.lower())
+    if is_manual is not None:
+        query = query.filter(QuizQuestion.is_manual == is_manual)
+
+    return query.order_by(QuizQuestion.id.desc()).offset(skip).limit(limit).all()
+
+
+@router.post(
+    "/quiz",
+    response_model=QuizQuestionRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="Cadastra manualmente uma pergunta de quiz",
+)
+def create_quiz_question(
+    payload: QuizQuestionCreate,
+    db: Session = Depends(get_db),
+):
+    """
+    Cria uma nova questão de quiz manual contendo enunciado, exatamente 4 alternativas
+    e o índice da resposta correta (0 a 3).
+    """
+    question = QuizQuestion(
+        question=payload.question.strip(),
+        options=payload.options,
+        correct_option_index=payload.correct_option_index,
+        difficulty=payload.difficulty,
+        category=payload.category,
+        is_manual=True,
+    )
+    db.add(question)
+    db.commit()
+    db.refresh(question)
+    return question
+
+
+@router.get(
+    "/quiz/categories",
+    response_model=List[QuizCategoryItem],
+    summary="Lista as categorias disponíveis da Open Trivia DB (OpenTDB) com nomes em português",
+)
+def get_quiz_categories():
+    """Retorna o catálogo de temas/categorias disponíveis para importação da OpenTDB."""
+    return [QuizCategoryItem(**cat) for cat in OPENTDB_CATEGORIES]
+
+
+@router.get(
+    "/quiz/stored-categories",
+    response_model=List[QuizStoredCategoryItem],
+    summary="Lista categorias distintas existentes no banco de dados com a contagem de perguntas",
+)
+def get_stored_quiz_categories(db: Session = Depends(get_db)):
+    """Retorna todas as categorias presentes nas perguntas cadastradas no banco de dados com o número de perguntas."""
+    rows = (
+        db.query(QuizQuestion.category, func.count(QuizQuestion.id))
+        .group_by(QuizQuestion.category)
+        .order_by(func.count(QuizQuestion.id).desc(), QuizQuestion.category.asc())
+        .all()
+    )
+    return [QuizStoredCategoryItem(category=row[0], count=int(row[1])) for row in rows if row[0]]
+
+
+@router.get("/quiz/{question_id}", response_model=QuizQuestionRead, summary="Obtém detalhes de uma pergunta")
+def get_quiz_question(question_id: int, db: Session = Depends(get_db)):
+    """Retorna os dados completos de uma pergunta de quiz pelo seu ID."""
+    question = db.query(QuizQuestion).filter(QuizQuestion.id == question_id).first()
+    if not question:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Pergunta de quiz não encontrada.",
+        )
+    return question
+
+
+@router.put("/quiz/{question_id}", response_model=QuizQuestionRead, summary="Atualiza uma pergunta de quiz")
+def update_quiz_question(
+    question_id: int,
+    payload: QuizQuestionUpdate,
+    db: Session = Depends(get_db),
+):
+    """Atualiza enunciado, alternativas, resposta correta, categoria ou dificuldade."""
+    question = db.query(QuizQuestion).filter(QuizQuestion.id == question_id).first()
+    if not question:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Pergunta de quiz não encontrada.",
+        )
+
+    if payload.question is not None:
+        question.question = payload.question.strip()
+    if payload.options is not None:
+        question.options = payload.options
+    if payload.correct_option_index is not None:
+        question.correct_option_index = payload.correct_option_index
+    if payload.difficulty is not None:
+        question.difficulty = payload.difficulty
+    if payload.category is not None:
+        question.category = payload.category
+    if payload.is_manual is not None:
+        question.is_manual = payload.is_manual
+
+    db.commit()
+    db.refresh(question)
+    return question
+
+
+@router.delete("/quiz/{question_id}", status_code=status.HTTP_200_OK, summary="Exclui uma pergunta de quiz")
+def delete_quiz_question(question_id: int, db: Session = Depends(get_db)):
+    """Remove uma pergunta do banco de dados SQLite."""
+    question = db.query(QuizQuestion).filter(QuizQuestion.id == question_id).first()
+    if not question:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Pergunta de quiz não encontrada.",
+        )
+
+    db.delete(question)
+    db.commit()
+    return {"message": "Pergunta excluída com sucesso.", "question_id": question_id}
+
+
+@router.post(
+    "/quiz/fetch-external",
+    response_model=ExternalQuizFetchResponse,
+    summary="Consome API externa pública e salva perguntas no SQLite com is_manual=False e tradução automática",
+)
+async def fetch_external_questions(
+    payload: Optional[ExternalQuizFetchRequest] = None,
+    amount: int = Query(10, ge=1, le=50, description="Quantidade se payload não fornecido"),
+    db: Session = Depends(get_db),
+):
+    """
+    Consome perguntas da Open Trivia DB na categoria selecionada,
+    com tradução automática assíncrona (GoogleTranslator / fallback resiliente),
+    decodifica entidades HTML, formata e salva localmente no SQLite com is_manual=False.
+    """
+    req_amount = payload.amount if payload else amount
+    req_category = payload.category if payload else None
+    req_difficulty = payload.difficulty if payload else None
+    req_translate = payload.translate if payload else True
+    req_target_lang = payload.target_lang if payload else "pt"
+
+    return await fetch_external_quiz_questions(
+        db=db,
+        amount=req_amount,
+        category=req_category,
+        difficulty=req_difficulty,
+        translate=req_translate,
+        target_lang=req_target_lang,
+    )
+
+
+@router.post(
+    "/quiz/translate",
+    response_model=QuizTranslateResponse,
+    summary="Traduz em lote questões já cadastradas no banco de dados SQLite para o idioma desejado",
+)
+async def translate_existing_quiz_questions(
+    payload: QuizTranslateRequest,
+    db: Session = Depends(get_db),
+):
+    """
+    Permite traduzir assincronamente as perguntas já existentes no banco de dados SQLite
+    em lotes controlados com proteção contra rate-limiting.
+    """
+    result = await translate_stored_questions(
+        db=db,
+        target_lang=payload.target_lang,
+        source_lang=payload.source_lang,
+        question_ids=payload.question_ids,
+        batch_size=payload.batch_size,
+    )
+
+    questions_read = [QuizQuestionRead.model_validate(q) for q in result["questions"]]
+    return QuizTranslateResponse(
+        translated_count=result["translated_count"],
+        target_lang=result["target_lang"],
+        message=result["message"],
+        questions=questions_read,
+    )
+
+
+# ==========================================
+# 6. Sessão de Jogo no Painel Admin (/game-session)
+# ==========================================
+@router.get("/game-session", response_model=GameSessionRead, summary="Consulta a sessão de jogo ativa")
+def admin_get_game_session(db: Session = Depends(get_db)):
+    """Retorna os dados da sessão de jogo ativa para o painel de controle administrativo."""
+    return get_or_create_game_session(db)
+
+
+@router.post("/game-session", response_model=GameSessionRead, summary="Configura ou reinicia a sessão de jogo")
+async def admin_configure_game_session(
+    payload: GameSessionCreate,
+    reset_scores: bool = Query(False, description="Zera os placares acumulados dos participantes"),
+    db: Session = Depends(get_db),
+):
+    """
+    Define modo (Infinito/Campeonato), submodo, limite de músicas e reseta pontuações para novo torneio.
+    """
+    setting = get_or_create_settings(db)
+    if payload.selection_mode:
+        setting.selection_mode = payload.selection_mode.value
+    db.commit()
+
+    return await configure_game_session(
+        db=db,
+        game_mode=payload.game_mode.value,
+        championship_submode=payload.championship_submode.value if payload.championship_submode else None,
+        total_songs_limit=payload.total_songs_limit,
+        selection_mode=payload.selection_mode.value,
+        reset_scores=reset_scores,
+    )
+
+
+# ==========================================
+# 7. Upload Direto de Mídia para MinIO (/media)
+# ==========================================
+def _sanitize_media_filename(filename: str) -> str:
+    """Sanitiza o nome do arquivo preservando a extensão válida."""
+    base, ext = os.path.splitext(filename)
+    clean_base = re.sub(r"[^a-zA-Z0-9_\-]", "_", base).strip("._-")
+    clean_ext = re.sub(r"[^a-zA-Z0-9.]", "", ext).lower()
+    if not clean_base:
+        clean_base = "media"
+    return f"{clean_base}{clean_ext}"
+
+
+def _sanitize_media_folder(folder: Optional[str]) -> str:
+    """Normaliza e sanitiza a estrutura de pastas e subpastas para o MinIO."""
+    if not folder or not folder.strip():
+        return "geral"
+    cleaned = folder.strip().replace("\\", "/")
+    segments = [s.strip() for s in cleaned.split("/") if s.strip()]
+    if not segments:
+        return "geral"
+    clean_segments = []
+    for seg in segments:
+        clean_s = re.sub(r"[^a-zA-Z0-9_\-.]", "_", seg).strip("._-")
+        if clean_s:
+            clean_segments.append(clean_s)
+    return "/".join(clean_segments) if clean_segments else "geral"
+
+
+@router.post(
+    "/media/request-upload",
+    response_model=MediaUploadResponse,
+    summary="Gera URL pré-assinada para upload direto de arquivo de mídia no MinIO",
+)
+def request_media_upload(payload: MediaUploadRequest):
+    """
+    Recebe os metadados do arquivo para upload direto via HTTP PUT no MinIO:
+    - filename: nome original
+    - content_type: MIME type (ex: audio/mpeg, video/mp4)
+    - folder: pasta/categoria de destino (ex: 'nacionais', 'rock', 'geral' ou aninhadas)
+    - file_category: 'audio', 'video' ou 'lyrics'
+
+    Normaliza e higieniza no formato padrão:
+    tracks/{folder}/{file_category}/{uuid}_{sanitized_filename}
+    """
+    try:
+        sanitized_folder = _sanitize_media_folder(payload.folder)
+        clean_filename = _sanitize_media_filename(payload.filename)
+        file_uuid = uuid.uuid4().hex[:8]
+
+        category_val = (
+            payload.file_category.value
+            if hasattr(payload.file_category, "value")
+            else str(payload.file_category)
+        ).lower()
+
+        if category_val not in ("audio", "video", "lyrics"):
+            ext = os.path.splitext(clean_filename)[1].lower()
+            if ext in (".mp3", ".ogg", ".wav", ".m4a", ".flac"):
+                category_val = "audio"
+            elif ext in (".mp4", ".webm", ".mkv", ".avi", ".mov"):
+                category_val = "video"
+            elif ext in (".lrc", ".txt"):
+                category_val = "lyrics"
+            else:
+                category_val = "audio"
+
+        object_key = f"tracks/{sanitized_folder}/{category_val}/{file_uuid}_{clean_filename}"
+        expires_minutes = 15
+
+        upload_url = minio_service.generate_presigned_upload_url(
+            object_name=object_key,
+            content_type=payload.content_type,
+            expires_minutes=expires_minutes,
+        )
+
+        return MediaUploadResponse(
+            upload_url=upload_url,
+            object_key=object_key,
+            expires_in_seconds=expires_minutes * 60,
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro ao requisitar upload para o MinIO: {str(e)}",
+        )
+
+
+@router.post(
+    "/media/confirm-upload",
+    response_model=Dict[str, Any],
+    status_code=status.HTTP_201_CREATED,
+    summary="Confirma o upload HTTP PUT concluído no MinIO e cataloga na tabela Track do SQLite",
+)
+async def confirm_media_upload(
+    payload: MediaConfirmUploadRequest,
+    db: Session = Depends(get_db),
+):
+    """
+    Valida a existência do arquivo enviado no MinIO (stat_object).
+    Cria ou atualiza a faixa correspondente na tabela 'Track' do SQLite associando
+    o caminho persistente e vinculando letra .lrc caso aplicável.
+    """
+    # 1. Valida existência no MinIO via stat_object
+    try:
+        minio_service.stat_object(payload.object_key)
+    except Exception as e:
+        err_msg = str(e).lower()
+        if "nosuchkey" in err_msg or "notfound" in err_msg or "404" in err_msg:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"O objeto '{payload.object_key}' não foi localizado no MinIO após o upload.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro ao verificar o objeto no MinIO: {str(e)}",
+        )
+
+    # Identifica se é arquivo de letra sincronizada (.lrc)
+    is_lrc = (
+        payload.object_key.lower().endswith(".lrc")
+        or "/lyrics/" in payload.object_key.lower()
+    )
+
+    lyrics_content: Optional[str] = None
+    if is_lrc:
+        try:
+            obj_data = minio_service.client.get_object(
+                bucket_name=minio_service.bucket_name,
+                object_name=payload.object_key,
+            )
+            lyrics_content = obj_data.read().decode("utf-8", errors="replace")
+        except Exception:
+            lyrics_content = None
+
+    # Tenta obter título e artista do payload ou deduzir do nome do arquivo
+    clean_title = (payload.title or "").strip()
+    clean_artist = (payload.artist or "").strip()
+
+    if not clean_title or not clean_artist:
+        base_name = os.path.basename(payload.object_key)
+        if "_" in base_name:
+            _, rem = base_name.split("_", 1)
+        else:
+            rem = base_name
+        name_no_ext, _ = os.path.splitext(rem)
+
+        if " - " in name_no_ext:
+            parts = name_no_ext.split(" - ", 1)
+            inferred_artist = parts[0].replace("_", " ").strip()
+            inferred_title = parts[1].replace("_", " ").strip()
+        else:
+            inferred_artist = "Desconhecido"
+            inferred_title = name_no_ext.replace("_", " ").strip()
+
+        if not clean_title:
+            clean_title = inferred_title or "Música Sem Título"
+        if not clean_artist:
+            clean_artist = inferred_artist or "Desconhecido"
+
+    # Se for arquivo de letra (.lrc), busca associar à faixa correspondente
+    if is_lrc:
+        target_track: Optional[Track] = None
+        if payload.track_id:
+            target_track = db.query(Track).filter(Track.id == payload.track_id).first()
+
+        if not target_track and clean_title and clean_artist:
+            target_track = (
+                db.query(Track)
+                .filter(
+                    func.lower(Track.title) == clean_title.lower(),
+                    func.lower(Track.artist) == clean_artist.lower(),
+                )
+                .first()
+            )
+
+        if target_track:
+            target_track.lyrics_lrc = lyrics_content or payload.object_key
+            db.commit()
+            db.refresh(target_track)
+
+            await ws_manager.broadcast(
+                "QUEUE_UPDATED", {"action": "track_updated", "track_id": target_track.id}
+            )
+
+            response = TrackRead.model_validate(target_track).model_dump()
+            response["streaming_url"] = resolve_media_url(target_track)
+            response["cover_url"] = resolve_cover_url(target_track)
+            response["associated_track_id"] = target_track.id
+            return response
+
+    # Para arquivos de áudio/vídeo: cria a faixa ou atualiza se já existir
+    media_type_val = (
+        payload.media_type.value
+        if hasattr(payload.media_type, "value")
+        else (payload.media_type or MediaType.LOCAL_AUDIO.value)
+    )
+
+    existing_track = (
+        db.query(Track).filter(Track.media_path_or_url == payload.object_key).first()
+    )
+    if existing_track:
+        if clean_title:
+            existing_track.title = clean_title
+        if clean_artist:
+            existing_track.artist = clean_artist
+        if payload.duration is not None:
+            existing_track.duration = payload.duration
+        if lyrics_content:
+            existing_track.lyrics_lrc = lyrics_content
+        existing_track.media_type = media_type_val
+        db.commit()
+        db.refresh(existing_track)
+        track = existing_track
+        action = "track_updated"
+    else:
+        track = Track(
+            title=clean_title,
+            artist=clean_artist,
+            media_type=media_type_val,
+            media_path_or_url=payload.object_key,
+            duration=payload.duration,
+            lyrics_lrc=lyrics_content if is_lrc else None,
+            cover_image_url=None,
+        )
+        db.add(track)
+        db.commit()
+        db.refresh(track)
+        action = "track_created"
+
+    await ws_manager.broadcast("QUEUE_UPDATED", {"action": action, "track_id": track.id})
+
+    response = TrackRead.model_validate(track).model_dump()
+    response["streaming_url"] = resolve_media_url(track)
+    response["cover_url"] = resolve_cover_url(track)
+    response["object_key"] = payload.object_key
+    return response
+
+
+@router.get(
+    "/media/folders",
+    response_model=MediaFoldersResponse,
+    summary="Lista as pastas/prefixos de mídias já existentes no MinIO e catalogadas no SQLite",
+)
+def list_media_folders(db: Session = Depends(get_db)):
+    """
+    Retorna as pastas/prefixos catalogadas no banco SQLite e no MinIO
+    para que o usuário possa selecionar uma pasta existente ou digitar um novo nome.
+    """
+    folders_set = {"geral", "nacionais", "internacionais", "rock"}
+
+    # 1. Pastas já catalogadas no SQLite
+    try:
+        tracks = db.query(Track).all()
+        for t in tracks:
+            path = (t.media_path_or_url or "").strip()
+            if "tracks/" in path:
+                rel = path.split("tracks/", 1)[1].lstrip("/")
+                parts = rel.split("/")
+                if len(parts) >= 1 and parts[0]:
+                    folders_set.add(parts[0])
+    except Exception:
+        pass
+
+    # 2. Pastas existentes no bucket do MinIO
+    try:
+        minio_folders = minio_service.list_folders(prefix="tracks/")
+        for f in minio_folders:
+            if f:
+                folders_set.add(f)
+    except Exception:
+        pass
+
+    sorted_folders = sorted(list(folders_set))
+    if "geral" in sorted_folders:
+        sorted_folders.remove("geral")
+        sorted_folders.insert(0, "geral")
+
+    return MediaFoldersResponse(folders=sorted_folders)
+
+
+

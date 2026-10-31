@@ -16,8 +16,10 @@ import {
   Edit2,
   Check,
   Clock,
+  UploadCloud,
 } from 'lucide-react';
 import type { Track, MediaType } from '../../types';
+import { MediaUploadModal } from './MediaUploadModal';
 
 interface ArtworkResult {
   title: string;
@@ -34,6 +36,7 @@ export const TrackManagerSection: React.FC = () => {
   const [isSearchingLrc, setIsSearchingLrc] = useState(false);
   const [searchFilter, setSearchFilter] = useState('');
   const [notification, setNotification] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
 
   // Form State (New Track)
   const [title, setTitle] = useState('');
@@ -443,16 +446,27 @@ export const TrackManagerSection: React.FC = () => {
     <div className="flex flex-col gap-6">
       {/* 1. Track Registration Form */}
       <div className="p-6 rounded-3xl bg-brand-surface border border-brand-purple/30 shadow-xl">
-        <div className="flex items-center gap-3 mb-4">
-          <div className="p-2.5 rounded-xl bg-brand-surface-light text-brand-yellow">
-            <Music className="w-5 h-5" />
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 rounded-xl bg-brand-surface-light text-brand-yellow">
+              <Music className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-lg font-black text-white">Cadastrar Nova Música</h3>
+              <p className="text-xs text-brand-muted">
+                Adicione faixas de áudio MP3/OGG com capa, vídeos MP4 locais ou YouTube.
+              </p>
+            </div>
           </div>
-          <div>
-            <h3 className="text-lg font-black text-white">Cadastrar Nova Música</h3>
-            <p className="text-xs text-brand-muted">
-              Adicione faixas de áudio MP3/OGG com capa, vídeos MP4 locais ou YouTube.
-            </p>
-          </div>
+
+          <button
+            type="button"
+            onClick={() => setIsUploadModalOpen(true)}
+            className="px-4 py-2.5 rounded-2xl bg-gradient-to-r from-brand-yellow to-brand-orange hover:from-yellow-400 hover:to-orange-500 text-brand-bg-deep text-xs font-black flex items-center gap-2 shadow-md shadow-brand-yellow/20 transition-transform active:scale-95 cursor-pointer self-start sm:self-auto"
+          >
+            <UploadCloud className="w-4 h-4 stroke-[2.5]" />
+            <span>Upload Direto para o MinIO</span>
+          </button>
         </div>
 
         {notification && (
@@ -689,15 +703,26 @@ export const TrackManagerSection: React.FC = () => {
             </p>
           </div>
 
-          <div className="relative w-full sm:w-64">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-brand-muted/60" />
-            <input
-              type="text"
-              placeholder="Filtrar catálogo..."
-              value={searchFilter}
-              onChange={(e) => setSearchFilter(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 rounded-xl bg-brand-bg-deep border border-brand-purple/40 text-white placeholder-brand-muted/50 text-xs focus:outline-none focus:border-brand-yellow"
-            />
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full sm:w-auto">
+            <button
+              type="button"
+              onClick={() => setIsUploadModalOpen(true)}
+              className="px-4 py-2 rounded-xl bg-brand-surface-light hover:bg-brand-purple/40 border border-brand-yellow/40 text-brand-yellow text-xs font-black flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <UploadCloud className="w-4 h-4 text-brand-orange" />
+              <span>Upload Direto MinIO</span>
+            </button>
+
+            <div className="relative w-full sm:w-60">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-brand-muted/60" />
+              <input
+                type="text"
+                placeholder="Filtrar catálogo..."
+                value={searchFilter}
+                onChange={(e) => setSearchFilter(e.target.value)}
+                className="w-full pl-9 pr-3 py-2 rounded-xl bg-brand-bg-deep border border-brand-purple/40 text-white placeholder-brand-muted/50 text-xs focus:outline-none focus:border-brand-yellow"
+              />
+            </div>
           </div>
         </div>
 
@@ -1083,6 +1108,18 @@ export const TrackManagerSection: React.FC = () => {
           </div>
         </div>
       )}
+      {/* 4. Direct Upload Modal to MinIO */}
+      <MediaUploadModal
+        isOpen={isUploadModalOpen}
+        onClose={() => setIsUploadModalOpen(false)}
+        onUploadSuccess={(newTrack) => {
+          fetchTracks();
+          setNotification({
+            type: 'success',
+            message: `Música "${newTrack.title}" enviada diretamente para o MinIO e catalogada!`,
+          });
+        }}
+      />
     </div>
   );
 };

@@ -9,19 +9,35 @@ import { MyQueueTab } from '../components/mobile/tabs/MyQueueTab';
 import { VotingTab } from '../components/mobile/tabs/VotingTab';
 import { ScoreTab } from '../components/mobile/tabs/ScoreTab';
 import { RankingTab } from '../components/mobile/tabs/RankingTab';
+import { QuizModalOverlay } from '../components/mobile/QuizModalOverlay';
+import { ScoringModalOverlay } from '../components/mobile/ScoringModalOverlay';
+import { VotingModalOverlay } from '../components/mobile/VotingModalOverlay';
 import { BrandLogo } from '../components/brand/BrandLogo';
 import type { QueueItemPayload } from '../types';
 
 export const MobilePage: React.FC = () => {
-  const { token, participant, isLoading: authLoading, error: authError, loginWithToken, logout } = useMobileAuth();
+  const {
+    token,
+    participant,
+    isLoading: authLoading,
+    error: authError,
+    loginWithToken,
+    logout,
+  } = useMobileAuth();
+
+  // 100% reactive WebSocket connection bound to the mobile participant token
   const {
     isConnected,
+    gameState,
     currentTrack,
     votingOptions,
     leaderboard,
     isVotingOpen,
+    openScoring,
+    quizQuestion,
+    quizResult,
     refreshState,
-  } = useKaraokeWebSocket();
+  } = useKaraokeWebSocket(token, 'mobile');
 
   const [currentTab, setCurrentTab] = useState<MobileTab>('catalog');
   const [manualToken, setManualToken] = useState('');
@@ -65,13 +81,6 @@ export const MobilePage: React.FC = () => {
     }
   };
 
-  // Automatically switch tab to 'voting' when voting opens
-  useEffect(() => {
-    if (isVotingOpen) {
-      setCurrentTab('voting');
-    }
-  }, [isVotingOpen]);
-
   // Handle Manual Token Submission
   const handleManualLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -82,10 +91,10 @@ export const MobilePage: React.FC = () => {
   // 1. Loading state
   if (authLoading) {
     return (
-      <div className="min-h-screen bg-brand-bg-deep flex flex-col items-center justify-center p-6 text-center">
+      <div className="min-h-screen bg-[#25103E] flex flex-col items-center justify-center p-6 text-center select-none">
         <Sparkles className="w-10 h-10 text-brand-yellow animate-spin mb-4" />
         <h2 className="text-xl font-bold text-white">Carregando Karaokê...</h2>
-        <p className="text-xs text-brand-muted mt-1">Validando credenciais do participante</p>
+        <p className="text-xs text-brand-muted mt-1">Sincronizando com o telão</p>
       </div>
     );
   }
@@ -93,36 +102,38 @@ export const MobilePage: React.FC = () => {
   // 2. Unauthenticated state: Login screen
   if (!participant || !token) {
     return (
-      <div className="min-h-screen bg-brand-bg-deep flex flex-col items-center justify-center p-6 text-center select-none">
+      <div className="min-h-screen bg-[#25103E] flex flex-col items-center justify-center p-6 text-center select-none">
         <div className="w-full max-w-sm flex flex-col items-center gap-6">
           <BrandLogo
             variant="horizontal"
             className="w-72 h-auto animate-float-gentle drop-shadow-[0_10px_25px_rgba(255,200,0,0.3)] mb-1"
           />
 
-          <p className="text-sm text-brand-muted">
+          <p className="text-sm text-brand-muted font-medium">
             Controle o karaokê na palma da sua mão!
           </p>
 
           {authError && (
-            <div className="w-full p-4 rounded-2xl bg-red-950/60 border border-red-500/40 text-red-300 text-xs flex items-center gap-2 text-left">
+            <div className="w-full p-4 rounded-2xl bg-red-950/60 border border-red-500/40 text-red-300 text-xs flex items-center gap-2 text-left shadow-lg">
               <AlertCircle className="w-5 h-5 shrink-0 text-red-400" />
               <span>{authError}</span>
             </div>
           )}
 
-          <div className="p-6 rounded-3xl bg-brand-surface border border-brand-purple/40 w-full flex flex-col gap-4 shadow-2xl">
-            <div className="p-3.5 rounded-2xl bg-brand-bg-deep border border-brand-purple/30 flex items-center gap-3 text-left">
+          <div className="p-6 rounded-3xl bg-[#452472] border-2 border-brand-purple/40 w-full flex flex-col gap-4 shadow-2xl">
+            <div className="p-3.5 rounded-2xl bg-[#351A5A] border border-brand-purple/30 flex items-center gap-3 text-left">
               <QrCode className="w-8 h-8 text-brand-yellow shrink-0" />
               <div>
-                <h3 className="text-xs font-bold text-white">Escaneou o QR Code?</h3>
+                <h3 className="text-xs font-bold text-white">Escaneou o QR Code do telão?</h3>
                 <p className="text-[11px] text-brand-muted">
-                  O token deve ser preenchido automaticamente ao abrir o link.
+                  O token deve ser preenchido automaticamente ao abrir a câmera.
                 </p>
               </div>
             </div>
 
-            <div className="text-xs text-brand-muted/70 font-bold uppercase tracking-wider">ou digite seu token</div>
+            <div className="text-xs text-brand-muted/70 font-bold uppercase tracking-wider">
+              ou digite seu token abaixo
+            </div>
 
             <form onSubmit={handleManualLogin} className="flex flex-col gap-3">
               <input
@@ -130,12 +141,12 @@ export const MobilePage: React.FC = () => {
                 placeholder="Cole ou digite seu token..."
                 value={manualToken}
                 onChange={(e) => setManualToken(e.target.value)}
-                className="w-full px-4 py-3.5 rounded-2xl bg-brand-bg-deep border border-brand-purple/40 text-white placeholder-brand-muted/50 text-sm focus:outline-none focus:border-brand-yellow"
+                className="w-full px-4 py-3.5 rounded-2xl bg-[#351A5A] border border-brand-purple/40 text-white placeholder-brand-muted/50 text-sm focus:outline-none focus:border-brand-yellow"
               />
 
               <button
                 type="submit"
-                className="w-full py-4 rounded-2xl bg-gradient-to-r from-brand-yellow to-brand-orange hover:from-yellow-400 hover:to-orange-500 text-brand-bg-deep font-black text-sm shadow-xl shadow-brand-yellow/30 transition-transform active:scale-95 cursor-pointer flex items-center justify-center gap-2"
+                className="w-full py-4 rounded-2xl bg-gradient-to-r from-brand-yellow to-brand-orange hover:from-yellow-400 hover:to-orange-500 text-[#351A5A] font-black text-sm shadow-xl shadow-brand-yellow/30 transition-transform active:scale-95 cursor-pointer flex items-center justify-center gap-2"
               >
                 <span>Entrar no Karaokê</span>
                 <ArrowRight className="w-4 h-4" />
@@ -150,8 +161,49 @@ export const MobilePage: React.FC = () => {
   // 3. Authenticated Participant Mobile Dashboard
   const hasTrackToScore = !!currentTrack && currentTrack.participant.id !== participant.id;
 
+  // Reactivity checks
+  const isQuizActive = gameState === 'quiz' || !!quizQuestion;
+  const isScoringActive = gameState === 'scoring_song' || !!openScoring;
+
   return (
-    <div className="min-h-screen bg-brand-bg-deep text-brand-light flex flex-col antialiased">
+    <div className="min-h-screen bg-[#25103E] text-brand-light flex flex-col antialiased select-none">
+      
+      {/* ========================================================================= */}
+      {/* REATIVIDADE 1: QUIZ POP-UP BLOQUEANTE (Interrompe qualquer navegação)     */}
+      {/* ========================================================================= */}
+      {isQuizActive && (
+        <QuizModalOverlay
+          quizQuestion={quizQuestion}
+          quizResult={quizResult}
+          token={token}
+          participant={participant}
+        />
+      )}
+
+      {/* ========================================================================= */}
+      {/* REATIVIDADE 2: AVALIAÇÃO POP-UP BLOQUEANTE (Slider de Notas 0 a 100)       */}
+      {/* ========================================================================= */}
+      {isScoringActive && (
+        <ScoringModalOverlay
+          openScoring={openScoring}
+          token={token}
+          participant={participant}
+          onScoreSubmitted={refreshState}
+        />
+      )}
+
+      {/* ========================================================================= */}
+      {/* REATIVIDADE 3: VOTAÇÃO DE MÚSICA POP-UP IMEDIATO                         */}
+      {/* ========================================================================= */}
+      {isVotingOpen && votingOptions.length > 0 && !isQuizActive && !isScoringActive && (
+        <VotingModalOverlay
+          isVotingOpen={isVotingOpen}
+          options={votingOptions}
+          token={token}
+          onVoteCast={refreshState}
+        />
+      )}
+
       {/* Mobile Top Header */}
       <MobileHeader
         participant={participant}
@@ -159,8 +211,8 @@ export const MobilePage: React.FC = () => {
         onLogout={logout}
       />
 
-      {/* Main Tab Content */}
-      <main className="flex-1 px-4 py-4 max-w-lg mx-auto w-full">
+      {/* Main Tab Navigation Content (Idle / Singing / Waiting states) */}
+      <main className="flex-1 px-4 py-4 max-w-lg mx-auto w-full pb-28">
         {currentTab === 'catalog' && (
           <CatalogTab token={token} onTrackAdded={fetchMyQueue} />
         )}
@@ -209,4 +261,3 @@ export const MobilePage: React.FC = () => {
     </div>
   );
 };
-

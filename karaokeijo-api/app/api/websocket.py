@@ -1,12 +1,15 @@
 import json
 import logging
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from typing import Optional
+from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect, status
 from app.core.database import SessionLocal
 from app.core.websocket_manager import ws_manager
+from app.models.models import Participant
 from app.services.player_service import (
     calculate_leaderboard,
     get_current_playing_track,
     get_current_voting_options,
+    get_or_create_game_session,
     get_or_create_settings,
 )
 
@@ -14,54 +17,112 @@ logger = logging.getLogger("karaokeijo.websocket_router")
 router = APIRouter(tags=["WebSocket"])
 
 
-@router.websocket("/ws")
-async def websocket_endpoint(websocket: WebSocket):
+async def handle_websocket_connection(
+    websocket: WebSocket,
+    token: Optional[str] = None,
+    client_type: Optional[str] = None,
+) -> None:
     """
-    Canal de WebSocket em tempo real para sincronização entre o Player (telão),
-    interfaces Mobile dos participantes e painel de Administração.
-
-    Eventos emitidos:
-    - TRACK_CHANGED: nova música em execução (streaming URL + lyrics)
-    - TRACK_FINISHED: música atual finalizada
-    - VOTING_OPENED: período de votação aberto com lista de opções
-    - VOTING_CLOSED: período de votação encerrado com o vencedor
-    - VOTE_REGISTERED: novo voto computado
-    - SCORE_SUBMITTED: nova nota recebida para a performance atual
-    - LEADERBOARD_UPDATED: atualização do ranking geral
-    - QUEUE_UPDATED: alterações na fila de músicas
-    - SETTINGS_CHANGED: alteração no modo de jogo (random/voting)
+    Controlador central de ciclo de vida de WebSocket para o Player e Mobile.
+    Realiza autenticação de participantes, registro de papel e envio de snapshot inicial.
     """
-    await ws_manager.connect(websocket)
-
-    # Send initial session snapshot upon connecting
+    resolved_client_type = "mobile"
+    participant = None
     db = SessionLocal()
+
     try:
+        # 1. Identificação do Player central (TV/Telão)
+        if (
+            (token and token.strip().upper() in ("PLAYER", "TELAO", "TV"))
+            or (client_type and client_type.strip().lower() == "player")
+        ):
+            resolved_client_type = "player"
+        # 2. Identificação do participante Mobile por token ou session_id
+        elif token:
+            participant = (
+                db.query(Participant)
+                .filter((Participant.token == token) | (Participant.session_id == token))
+                .first()
+            )
+            if not participant:
+                logger.warning(f"[WS Auth] Token inválido: {token}")
+                await websocket.close(
+                    code=status.WS_1008_POLICY_VIOLATION,
+                    reason="Participante não encontrado para o token fornecido.",
+                )
+                return
+
+            if not participant.is_active:
+                logger.warning(f"[WS Auth] Participante inativo tentou conectar: {participant.name}")
+                await websocket.close(
+                    code=status.WS_1008_POLICY_VIOLATION,
+                    reason="Este participante está inativo na sessão.",
+                )
+                return
+
+            resolved_client_type = "mobile"
+        else:
+            # Sem token informado: se solicitado player, player; caso contrário mobile anônimo/espectador
+            resolved_client_type = "player" if client_type == "player" else "mobile"
+
+        # 3. Registra a conexão autenticada no WebSocket Manager
+        await ws_manager.connect(
+            websocket=websocket,
+            client_type=resolved_client_type,
+            participant_id=participant.id if participant else None,
+            participant_name=participant.name if participant else None,
+            token=participant.token if participant else token,
+        )
+
+        # 4. Prepara e despacha o snapshot inicial de estado para o cliente
+        game_session = get_or_create_game_session(db)
         settings = get_or_create_settings(db)
         current_track = get_current_playing_track(db)
         leaderboard = calculate_leaderboard(db)
         voting_options = get_current_voting_options(db) if settings.is_voting_active else []
 
-        await ws_manager.send_personal_message(
-            {
-                "event": "INITIAL_STATE",
-                "data": {
-                    "selection_mode": settings.selection_mode,
-                    "is_voting_active": settings.is_voting_active,
-                    "current_track": current_track,
-                    "voting_options": voting_options,
-                    "leaderboard": leaderboard,
-                },
+        initial_state = {
+            "client_type": resolved_client_type,
+            "participant": {
+                "id": participant.id,
+                "name": participant.name,
+                "token": participant.token,
+                "score_music": participant.score_music,
+                "score_quiz": participant.score_quiz,
+                "total_score": participant.total_score,
+            }
+            if participant
+            else None,
+            "session": {
+                "id": game_session.id,
+                "game_mode": game_session.game_mode,
+                "championship_submode": game_session.championship_submode,
+                "total_songs_limit": game_session.total_songs_limit,
+                "songs_played_count": game_session.songs_played_count,
+                "selection_mode": game_session.selection_mode,
+                "state": game_session.state,
+                "is_active": game_session.is_active,
             },
+            "selection_mode": settings.selection_mode,
+            "is_voting_active": settings.is_voting_active,
+            "current_track": current_track,
+            "voting_options": voting_options,
+            "leaderboard": leaderboard,
+        }
+
+        await ws_manager.send_personal_message(
+            {"event": "INITIAL_STATE", "data": initial_state},
             websocket,
         )
+
     except Exception as e:
-        logger.error(f"Error preparing initial WebSocket state: {e}")
+        logger.error(f"[WS Connect Error] Falha na inicialização do WebSocket: {e}", exc_info=True)
     finally:
         db.close()
 
+    # 5. Loop de escuta para batimentos cardíacos (PING/PONG) e desconexão
     try:
         while True:
-            # Keep connection open and handle incoming client messages (e.g. heartbeat ping)
             data = await websocket.receive_text()
             try:
                 msg = json.loads(data)
@@ -72,5 +133,28 @@ async def websocket_endpoint(websocket: WebSocket):
     except WebSocketDisconnect:
         ws_manager.disconnect(websocket)
     except Exception as e:
-        logger.warning(f"WebSocket client error: {e}")
+        logger.warning(f"[WS Error] Erro inesperado no cliente WebSocket: {e}")
         ws_manager.disconnect(websocket)
+
+
+@router.websocket("/ws/session")
+async def websocket_session_endpoint(
+    websocket: WebSocket,
+    token: Optional[str] = Query(None, description="Token de acesso do participante ou 'PLAYER'"),
+    client_type: Optional[str] = Query(None, description="Tipo de cliente ('player' ou 'mobile')"),
+):
+    """
+    Canal WebSocket autenticado para Telão (Player) e Celulares (Mobile).
+    Suporta query parameter ?token=... para vincular o participante ao WebSocket.
+    """
+    await handle_websocket_connection(websocket, token=token, client_type=client_type)
+
+
+@router.websocket("/ws")
+async def websocket_legacy_endpoint(
+    websocket: WebSocket,
+    token: Optional[str] = Query(None),
+    client_type: Optional[str] = Query(None),
+):
+    """Rota legada mantida para retrocompatibilidade com versões anteriores dos clientes."""
+    await handle_websocket_connection(websocket, token=token, client_type=client_type)

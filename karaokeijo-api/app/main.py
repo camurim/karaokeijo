@@ -1,12 +1,22 @@
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator
-from fastapi import FastAPI, HTTPException, status
+from typing import AsyncGenerator, Optional
+from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.orm import Session
+from app.api.deps import get_current_participant, get_db
 from app.core.config import settings
 from app.core.database import init_db
 from app.core.minio_client import minio_service
-from app.schemas.schemas import PresignedUrlRequest, PresignedUrlResponse
-
+from app.models.models import Participant
+from app.schemas.schemas import (
+    PresignedUrlRequest,
+    PresignedUrlResponse,
+    QuizAnswerCreate,
+    QuizAnswerSubmissionResult,
+    ScoreRequest,
+)
+from app.services.game_service import handle_track_finished, submit_quiz_answer
+from app.services.queue_service import submit_score
 
 from app.api.v1.admin import router as admin_router
 from app.api.v1.mobile import router as mobile_router
@@ -85,4 +95,58 @@ def generate_media_presigned_url(payload: PresignedUrlRequest):
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Erro ao gerar URL pré-assinada: {str(e)}",
         )
+
+
+# ==========================================
+# Rotas Globais de Atalho Direto
+# ==========================================
+@app.post(
+    "/player/track-finished",
+    tags=["Player"],
+    summary="Atalho direto para notificação de fim de música pelo Player central",
+)
+async def global_track_finished(
+    queue_item_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+):
+    return await handle_track_finished(db=db, queue_item_id=queue_item_id)
+
+
+@app.post(
+    "/quiz/answer",
+    response_model=QuizAnswerSubmissionResult,
+    tags=["Mobile"],
+    summary="Atalho direto para submissão de resposta do quiz",
+)
+async def global_quiz_answer(
+    payload: QuizAnswerCreate,
+    db: Session = Depends(get_db),
+    current_participant: Participant = Depends(get_current_participant),
+):
+    return await submit_quiz_answer(
+        db=db,
+        participant_id=current_participant.id,
+        question_id=payload.question_id,
+        selected_option_index=payload.selected_option_index,
+        response_time_ms=payload.response_time_ms,
+    )
+
+
+@app.post(
+    "/mobile/score",
+    tags=["Mobile"],
+    summary="Atalho direto para avaliação da apresentação pelo participante",
+)
+async def global_mobile_score(
+    payload: ScoreRequest,
+    db: Session = Depends(get_db),
+    current_participant: Participant = Depends(get_current_participant),
+):
+    return await submit_score(
+        db=db,
+        evaluator_id=current_participant.id,
+        score_value=payload.score_value,
+        queue_item_id=payload.queue_item_id,
+    )
+
 

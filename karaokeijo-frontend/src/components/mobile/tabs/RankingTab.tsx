@@ -93,18 +93,26 @@ export const RankingTab: React.FC<RankingTabProps> = ({
                         </span>
                       )}
                     </div>
-                    <div className="text-[11px] text-brand-muted mt-0.5">
-                      {item.songs_performed} {item.songs_performed === 1 ? 'música' : 'músicas'} • {item.total_evaluations} {item.total_evaluations === 1 ? 'voto' : 'votos'}
+                    <div className="flex items-center gap-2 text-[10px] text-brand-muted mt-0.5">
+                      <span>🎤 {item.score_music ?? item.average_score ?? 0}</span>
+                      <span>•</span>
+                      <span>🧠 {item.score_quiz ?? 0}</span>
+                      {(item.bonus_consensus ?? 0) > 0 && (
+                        <>
+                          <span>•</span>
+                          <span className="text-emerald-400 font-bold">+{item.bonus_consensus} bônus</span>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>
 
                 <div className="text-right shrink-0">
                   <div className="text-xl font-mono font-black text-brand-yellow">
-                    {item.average_score.toFixed(1)}
+                    {item.total_points ?? item.average_score.toFixed(1)}
                   </div>
                   <div className="text-[10px] text-brand-muted font-bold uppercase tracking-wider">
-                    Média
+                    Total
                   </div>
                 </div>
               </div>

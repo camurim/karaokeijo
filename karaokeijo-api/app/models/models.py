@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import List, Optional
 import enum
+import secrets
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
@@ -8,6 +9,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    JSON,
     String,
     Text,
     UniqueConstraint,
@@ -16,6 +18,9 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 
 
+# ==========================================
+# Enumerations
+# ==========================================
 class MediaType(str, enum.Enum):
     LOCAL_AUDIO = "local_audio"
     LOCAL_VIDEO = "local_video"
@@ -33,13 +38,51 @@ class SelectionMode(str, enum.Enum):
     VOTING = "voting"
 
 
+class GameMode(str, enum.Enum):
+    INFINITE = "infinite"
+    CHAMPIONSHIP = "championship"
+
+
+class ChampionshipSubmode(str, enum.Enum):
+    MUSIC_ONLY = "music_only"
+    MUSIC_QUIZ = "music_quiz"
+
+
+class GameState(str, enum.Enum):
+    IDLE = "idle"
+    SONG_SELECTION = "song_selection"
+    PLAYING = "playing"
+    SCORING_SONG = "scoring_song"
+    QUIZ = "quiz"
+    GAME_OVER = "game_over"
+
+
+class QuizDifficulty(str, enum.Enum):
+    EASY = "easy"
+    MEDIUM = "medium"
+    HARD = "hard"
+
+
+# ==========================================
+# Database Models
+# ==========================================
 class Participant(Base):
     __tablename__ = "participants"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     session_id: Mapped[str] = mapped_column(String(128), unique=True, index=True, nullable=False)
-    token: Mapped[Optional[str]] = mapped_column(String(256), unique=True, index=True, nullable=True)
+    token: Mapped[str] = mapped_column(
+        String(256),
+        unique=True,
+        index=True,
+        nullable=False,
+        default=lambda: secrets.token_urlsafe(16),
+    )
+    score_music: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    score_quiz: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    bonus_consensus: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    total_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
@@ -53,9 +96,148 @@ class Participant(Base):
     votes: Mapped[List["Vote"]] = relationship(
         "Vote", back_populates="participant", cascade="all, delete-orphan"
     )
+    quiz_answers: Mapped[List["QuizAnswer"]] = relationship(
+        "QuizAnswer", back_populates="participant", cascade="all, delete-orphan"
+    )
+
+    def recalculate_total_score(self) -> float:
+        music = self.score_music or 0.0
+        quiz = self.score_quiz or 0.0
+        bonus = getattr(self, "bonus_consensus", 0.0) or 0.0
+        self.total_score = round(music + quiz + bonus, 2)
+        return self.total_score
 
     def __repr__(self) -> str:
-        return f"<Participant id={self.id} name='{self.name}' session_id='{self.session_id}'>"
+        return f"<Participant id={self.id} name='{self.name}' total_score={self.total_score}>"
+
+
+class GameSession(Base):
+    __tablename__ = "game_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    game_mode: Mapped[str] = mapped_column(
+        String(20), default=GameMode.INFINITE.value, nullable=False
+    )  # 'infinite' | 'championship'
+    championship_submode: Mapped[Optional[str]] = mapped_column(
+        String(20), nullable=True
+    )  # 'music_only' | 'music_quiz' | None
+    total_songs_limit: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
+    songs_played_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    selection_mode: Mapped[str] = mapped_column(
+        String(20), default=SelectionMode.RANDOM.value, nullable=False
+    )  # 'random' | 'voting'
+    state: Mapped[str] = mapped_column(
+        String(30), default=GameState.IDLE.value, nullable=False
+    )  # 'idle', 'song_selection', 'playing', 'scoring_song', 'quiz', 'game_over'
+
+    # Current context pointers (optional references)
+    current_track_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("tracks.id", ondelete="SET NULL"), nullable=True
+    )
+    current_queue_item_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("queue_items.id", ondelete="SET NULL"), nullable=True
+    )
+    current_question_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("quiz_questions.id", ondelete="SET NULL"), nullable=True
+    )
+
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+
+    # Relationships
+    quiz_answers: Mapped[List["QuizAnswer"]] = relationship(
+        "QuizAnswer", back_populates="session", cascade="all, delete-orphan"
+    )
+    current_track: Mapped[Optional["Track"]] = relationship(
+        "Track", foreign_keys=[current_track_id]
+    )
+    current_queue_item: Mapped[Optional["QueueItem"]] = relationship(
+        "QueueItem", foreign_keys=[current_queue_item_id]
+    )
+    current_question: Mapped[Optional["QuizQuestion"]] = relationship(
+        "QuizQuestion", foreign_keys=[current_question_id]
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<GameSession id={self.id} mode='{self.game_mode}' "
+            f"state='{self.state}' songs={self.songs_played_count}/{self.total_songs_limit}>"
+        )
+
+
+class QuizQuestion(Base):
+    __tablename__ = "quiz_questions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    options: Mapped[list] = mapped_column(JSON, nullable=False)  # JSON list with 4 options
+    correct_option_index: Mapped[int] = mapped_column(
+        Integer, nullable=False
+    )  # 0 to 3
+    difficulty: Mapped[str] = mapped_column(
+        String(20), default=QuizDifficulty.MEDIUM.value, nullable=False
+    )
+    category: Mapped[str] = mapped_column(String(50), default="geral", nullable=False)
+    is_manual: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+    # Relationships
+    answers: Mapped[List["QuizAnswer"]] = relationship(
+        "QuizAnswer", back_populates="question", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "correct_option_index >= 0 AND correct_option_index <= 3",
+            name="check_quiz_option_index_0_3",
+        ),
+    )
+
+    def __repr__(self) -> str:
+        return f"<QuizQuestion id={self.id} category='{self.category}' difficulty='{self.difficulty}'>"
+
+
+class QuizAnswer(Base):
+    __tablename__ = "quiz_answers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
+    session_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("game_sessions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    question_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("quiz_questions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    participant_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("participants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    answered_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, nullable=False
+    )  # Precise microsecond timestamp
+    is_correct: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    selected_option_index: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    response_time_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    points_awarded: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+
+    # Relationships
+    session: Mapped["GameSession"] = relationship("GameSession", back_populates="quiz_answers")
+    question: Mapped["QuizQuestion"] = relationship("QuizQuestion", back_populates="answers")
+    participant: Mapped["Participant"] = relationship("Participant", back_populates="quiz_answers")
+
+    __table_args__ = (
+        UniqueConstraint(
+            "session_id", "question_id", "participant_id",
+            name="uq_quiz_session_question_participant"
+        ),
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<QuizAnswer id={self.id} session_id={self.session_id} "
+            f"participant_id={self.participant_id} is_correct={self.is_correct}>"
+        )
 
 
 class Track(Base):
@@ -64,7 +246,9 @@ class Track(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
     title: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     artist: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
-    media_type: Mapped[str] = mapped_column(String(30), nullable=False, default=MediaType.LOCAL_AUDIO.value)
+    media_type: Mapped[str] = mapped_column(
+        String(30), nullable=False, default=MediaType.LOCAL_AUDIO.value
+    )
     media_path_or_url: Mapped[str] = mapped_column(Text, nullable=False)
     lyrics_lrc: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     cover_image_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -92,7 +276,10 @@ class Playlist(Base):
 
     # Relationships
     tracks: Mapped[List["PlaylistTrack"]] = relationship(
-        "PlaylistTrack", back_populates="playlist", cascade="all, delete-orphan", order_by="PlaylistTrack.order"
+        "PlaylistTrack",
+        back_populates="playlist",
+        cascade="all, delete-orphan",
+        order_by="PlaylistTrack.order",
     )
 
     def __repr__(self) -> str:

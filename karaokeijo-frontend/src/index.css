@@ -1,9 +1,9 @@
 @import "tailwindcss";
 
 @theme {
-  --color-brand-bg: #311752;
-  --color-brand-bg-deep: #25103E;
-  --color-brand-surface: #43226D;
+  --color-brand-bg: #351A5A;
+  --color-brand-bg-deep: #351A5A;
+  --color-brand-surface: #452472;
   --color-brand-surface-light: #532B87;
   --color-brand-surface-dark: #381B5E;
   --color-brand-yellow: #FFC800;
