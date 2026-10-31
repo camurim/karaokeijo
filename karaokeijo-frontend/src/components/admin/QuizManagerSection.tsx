@@ -17,6 +17,7 @@ import {
   Languages,
   Globe,
   Loader2,
+  Sparkles,
 } from 'lucide-react';
 import type {
   QuizQuestionItem,
@@ -25,7 +26,11 @@ import type {
   QuizCategoryItem,
   QuizStoredCategoryItem,
   QuizTranslateResponse,
+  QuizComparisonItem,
+  QuizQuestionOutput,
 } from '../../types';
+import { QuizAIDiffModal } from './QuizAIDiffModal';
+import { QuizAIBatchModal } from './QuizAIBatchModal';
 
 export const OPENTDB_CATEGORIES: QuizCategoryItem[] = [
   { id: 'any', name_pt: 'Qualquer Categoria (Aleatório)', name_en: 'Any Category' },
@@ -96,7 +101,9 @@ export const QuizManagerSection: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('');
   const [selectedDifficulty, setSelectedDifficulty] = useState('');
-  const [selectedOrigin, setSelectedOrigin] = useState<'all' | 'manual' | 'external'>('all');
+  const [selectedOrigin, setSelectedOrigin] = useState<
+    'all' | 'manual' | 'external' | 'ai_reviewed' | 'unreviewed'
+  >('all');
 
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
@@ -114,6 +121,17 @@ export const QuizManagerSection: React.FC = () => {
   });
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmittingForm, setIsSubmittingForm] = useState(false);
+
+  // Modal: AI Single Question Review (Diff Modal)
+  const [isAIDiffModalOpen, setIsAIDiffModalOpen] = useState(false);
+  const [isAILoading, setIsAILoading] = useState(false);
+  const [aiComparisonItem, setAiComparisonItem] = useState<QuizComparisonItem | null>(null);
+  const [aiErrorMessage, setAiErrorMessage] = useState<string | null>(null);
+  const [aiMissingApiKey, setAiMissingApiKey] = useState(false);
+  const [currentAIQuestion, setCurrentAIQuestion] = useState<QuizQuestionItem | null>(null);
+
+  // Modal: AI Batch Clean / Review
+  const [isAIBatchModalOpen, setIsAIBatchModalOpen] = useState(false);
 
   // Modal: Batch Import (External API)
   const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
@@ -148,7 +166,9 @@ export const QuizManagerSection: React.FC = () => {
       if (selectedCategory.trim()) params.append('category', selectedCategory.trim());
       if (selectedDifficulty) params.append('difficulty', selectedDifficulty);
       if (selectedOrigin === 'manual') params.append('is_manual', 'true');
-      if (selectedOrigin === 'external') params.append('is_manual', 'false');
+      if (selectedOrigin === 'external' || selectedOrigin === 'unreviewed') {
+        params.append('is_manual', 'false');
+      }
 
       params.append('skip', '0');
       params.append('limit', '200');
@@ -457,11 +477,145 @@ export const QuizManagerSection: React.FC = () => {
     }
   };
 
+  // AI Handlers
+  const handleRequestAICorrection = async (q: QuizQuestionItem) => {
+    setCurrentAIQuestion(q);
+    setIsAIDiffModalOpen(true);
+    setIsAILoading(true);
+    setAiErrorMessage(null);
+    setAiMissingApiKey(false);
+    setAiComparisonItem(null);
+
+    try {
+      const payload = {
+        single_question: {
+          id: q.id,
+          question: q.question,
+          options: q.options,
+          correct_option_index: q.correct_option_index,
+          category: q.category,
+          difficulty: q.difficulty,
+        },
+        auto_apply: false,
+      };
+
+      const res = await fetch('/api/admin/quiz/ai-correct', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok) {
+        const detail = data.detail || 'Falha ao solicitar revisão por IA.';
+        if (
+          res.status === 400 &&
+          (detail.includes('AI_API_KEY') || detail.toLowerCase().includes('chave'))
+        ) {
+          setAiMissingApiKey(true);
+          setNotification({
+            type: 'error',
+            message:
+              'Configure a variável AI_API_KEY no arquivo .env do backend para habilitar a correção inteligente.',
+          });
+        }
+        throw new Error(detail);
+      }
+
+      if (data.items && data.items.length > 0) {
+        setAiComparisonItem(data.items[0]);
+      } else {
+        throw new Error('Nenhuma sugestão retornada pelo modelo de IA.');
+      }
+    } catch (err: any) {
+      console.error('Erro na revisão por IA:', err);
+      setAiErrorMessage(err.message || 'Erro inesperado.');
+    } finally {
+      setIsAILoading(false);
+    }
+  };
+
+  const handleAcceptAndSaveAI = async (item: QuizComparisonItem) => {
+    const targetId = item.id || currentAIQuestion?.id;
+    if (!targetId) return;
+
+    try {
+      const res = await fetch(`/api/admin/quiz/${targetId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          question: item.after.question,
+          options: item.after.options,
+          correct_option_index: item.after.correct_option_index,
+          category: item.after.category || item.before.category,
+          difficulty: item.before.difficulty,
+          ai_reviewed: true,
+        }),
+      });
+
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => ({}));
+        throw new Error(errorData.detail || 'Falha ao salvar a sugestão da IA.');
+      }
+
+      setNotification({
+        type: 'success',
+        message: `Pergunta #${targetId} atualizada com sucesso com a revisão inteligente da IA!`,
+      });
+
+      setIsAIDiffModalOpen(false);
+      fetchQuestions();
+      fetchStoredCategories();
+    } catch (err: any) {
+      console.error('Erro ao salvar sugestão da IA:', err);
+      setNotification({
+        type: 'error',
+        message: err.message || 'Erro ao persistir a sugestão da IA.',
+      });
+    }
+  };
+
+  const handleEditManualFromAI = (suggested: QuizQuestionOutput, originalId?: number) => {
+    setIsAIDiffModalOpen(false);
+    const targetId = originalId || currentAIQuestion?.id || null;
+    setEditingQuestionId(targetId);
+    setFormData({
+      question: suggested.question,
+      options: [...suggested.options] as [string, string, string, string],
+      correct_option_index: suggested.correct_option_index,
+      difficulty: currentAIQuestion?.difficulty || 'medium',
+      category: suggested.category || currentAIQuestion?.category || 'Geral',
+    });
+    setFormError(null);
+    setIsFormModalOpen(true);
+    setNotification({
+      type: 'success',
+      message: 'Sugestão da IA carregada no formulário para ajustes manuais.',
+    });
+  };
+
+  // Filtered Questions & Unreviewed Count
+  const filteredQuestions = useMemo(() => {
+    return questions.filter((q) => {
+      if (selectedOrigin === 'ai_reviewed') return !!q.ai_reviewed;
+      if (selectedOrigin === 'unreviewed') return !q.is_manual && !q.ai_reviewed;
+      if (selectedOrigin === 'manual') return q.is_manual;
+      if (selectedOrigin === 'external') return !q.is_manual;
+      return true;
+    });
+  }, [questions, selectedOrigin]);
+
+  const unreviewedCount = useMemo(
+    () => questions.filter((q) => !q.is_manual && !q.ai_reviewed).length,
+    [questions]
+  );
+
   // Pagination calculation
-  const totalItems = questions.length;
+  const totalItems = filteredQuestions.length;
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
   const startIndex = (currentPage - 1) * pageSize;
-  const paginatedQuestions = questions.slice(startIndex, startIndex + pageSize);
+  const paginatedQuestions = filteredQuestions.slice(startIndex, startIndex + pageSize);
 
   const getDifficultyBadge = (difficulty: string) => {
     switch (difficulty?.toLowerCase()) {
@@ -538,6 +692,21 @@ export const QuizManagerSection: React.FC = () => {
               {selectedQuestionIds.length > 0 && (
                 <span className="px-1.5 py-0.2 rounded-full bg-brand-yellow text-brand-bg-deep text-[10px] font-black">
                   {selectedQuestionIds.length}
+                </span>
+              )}
+            </button>
+
+            {/* Botão Superior em Lote: Revisar com IA */}
+            <button
+              onClick={() => setIsAIBatchModalOpen(true)}
+              className="px-4 py-2.5 rounded-2xl bg-gradient-to-r from-brand-purple to-brand-orange hover:from-brand-purple-dark hover:to-brand-orange-deep text-white font-black text-xs flex items-center gap-2 transition-all cursor-pointer shadow-lg shadow-brand-purple/30 active:scale-95"
+              title="Revisar perguntas em lote utilizando Inteligência Artificial"
+            >
+              <Sparkles className="w-4 h-4 text-brand-yellow animate-pulse" />
+              <span>Revisar com IA</span>
+              {unreviewedCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-brand-yellow text-brand-bg-deep text-[10px] font-black">
+                  {unreviewedCount}
                 </span>
               )}
             </button>
@@ -650,18 +819,20 @@ export const QuizManagerSection: React.FC = () => {
             </select>
           </div>
 
-          {/* Origin Filter */}
+          {/* Origin & Status Filter */}
           <div>
             <select
               value={selectedOrigin}
               onChange={(e) =>
-                setSelectedOrigin(e.target.value as 'all' | 'manual' | 'external')
+                setSelectedOrigin(e.target.value as any)
               }
-              className="w-full bg-brand-surface-light border border-brand-purple/40 rounded-2xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-brand-yellow transition-all"
+              className="w-full bg-brand-surface-light border border-brand-purple/40 rounded-2xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-brand-yellow transition-all cursor-pointer"
             >
-              <option value="all">Todas as Origens</option>
-              <option value="manual">Manuais</option>
-              <option value="external">Importadas (API/Curadas)</option>
+              <option value="all">Todas as Origens & Status</option>
+              <option value="unreviewed">⚡ Pendentes de Revisão por IA ({unreviewedCount})</option>
+              <option value="ai_reviewed">✨ Revisadas por IA</option>
+              <option value="manual">✍️ Criadas Manualmente</option>
+              <option value="external">🌐 Importadas (API/Curadas)</option>
             </select>
           </div>
         </div>
@@ -703,12 +874,21 @@ export const QuizManagerSection: React.FC = () => {
       <div className="p-6 rounded-3xl bg-brand-surface border border-brand-purple/30 shadow-xl flex flex-col gap-4">
         {/* Selection Action Bar */}
         {selectedQuestionIds.length > 0 && (
-          <div className="p-3 px-4 rounded-2xl bg-brand-surface-light border border-brand-yellow/40 flex items-center justify-between text-xs text-white animate-in fade-in">
+          <div className="p-3 px-4 rounded-2xl bg-brand-surface-light border border-brand-yellow/40 flex flex-wrap items-center justify-between gap-2 text-xs text-white animate-in fade-in">
             <span className="font-bold text-brand-yellow flex items-center gap-2">
-              <Languages className="w-4 h-4 text-brand-orange" />
+              <CheckCircle2 className="w-4 h-4 text-brand-orange" />
               <span>{selectedQuestionIds.length} pergunta(s) selecionada(s) na tabela</span>
             </span>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setIsAIBatchModalOpen(true)}
+                className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-brand-purple to-brand-orange text-white font-black text-xs flex items-center gap-1.5 cursor-pointer shadow-md active:scale-95 transition-transform"
+                title="Revisar perguntas selecionadas com IA"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-brand-yellow animate-pulse" />
+                <span>Revisar com IA ({selectedQuestionIds.length})</span>
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -723,7 +903,7 @@ export const QuizManagerSection: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setSelectedQuestionIds([])}
-                className="px-2 py-1 text-xs text-brand-muted hover:text-white transition-colors"
+                className="px-2 py-1 text-xs text-brand-muted hover:text-white transition-colors cursor-pointer"
               >
                 Desmarcar
               </button>
@@ -780,7 +960,7 @@ export const QuizManagerSection: React.FC = () => {
                   <th className="py-3 px-4 min-w-[260px]">Alternativas (Correta destacada)</th>
                   <th className="py-3 px-3">Categoria</th>
                   <th className="py-3 px-3 text-center">Dificuldade</th>
-                  <th className="py-3 px-3 text-center">Origem</th>
+                  <th className="py-3 px-3 text-center">Status / Origem</th>
                   <th className="py-3 px-3 text-right">Ações</th>
                 </tr>
               </thead>
@@ -843,19 +1023,35 @@ export const QuizManagerSection: React.FC = () => {
                     </td>
 
                     <td className="py-3.5 px-3 text-center">
-                      {q.is_manual ? (
-                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-purple-500/20 text-purple-300 border border-purple-500/30">
+                      {q.ai_reviewed ? (
+                        <span className="px-2.5 py-1 rounded-xl text-[10px] font-black bg-gradient-to-r from-brand-yellow/20 to-brand-orange/20 text-brand-yellow border border-brand-yellow/40 inline-flex items-center gap-1 shadow-sm whitespace-nowrap">
+                          <Sparkles className="w-3 h-3 text-brand-orange animate-pulse" />
+                          <span>Revisada por IA</span>
+                        </span>
+                      ) : q.is_manual ? (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-purple-500/20 text-purple-300 border border-purple-500/30 whitespace-nowrap">
                           Manual
                         </span>
                       ) : (
-                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
-                          API / Curada
+                        <span
+                          className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 whitespace-nowrap"
+                          title="Importada da API externa / pendente de revisão por IA"
+                        >
+                          Importada (Crua)
                         </span>
                       )}
                     </td>
 
                     <td className="py-3.5 px-3 text-right">
                       <div className="flex items-center justify-end gap-1.5">
+                        {/* Botão de Ação Rápida por Linha: IA (Sparkles) */}
+                        <button
+                          onClick={() => handleRequestAICorrection(q)}
+                          title="Revisão Inteligente com IA (Prévia e Correção de Termos Musicais)"
+                          className="p-1.5 rounded-xl bg-brand-surface-light hover:bg-brand-yellow/20 text-brand-yellow hover:text-white border border-brand-yellow/40 transition-all cursor-pointer shadow-sm active:scale-95 group"
+                        >
+                          <Sparkles className="w-3.5 h-3.5 text-brand-yellow group-hover:scale-110 transition-transform" />
+                        </button>
                         <button
                           onClick={() => handleTranslateStoredQuestions(undefined, q.id)}
                           disabled={isTranslating}
@@ -1510,6 +1706,37 @@ export const QuizManagerSection: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* ============================================================== */}
+      {/* 8. Modal: Comparativo de Revisão por IA (Diff Modal) */}
+      {/* ============================================================== */}
+      <QuizAIDiffModal
+        isOpen={isAIDiffModalOpen}
+        isLoading={isAILoading}
+        comparisonItem={aiComparisonItem}
+        errorMessage={aiErrorMessage}
+        isMissingApiKey={aiMissingApiKey}
+        onClose={() => setIsAIDiffModalOpen(false)}
+        onAccept={handleAcceptAndSaveAI}
+        onEditManual={handleEditManualFromAI}
+        onRetry={currentAIQuestion ? () => handleRequestAICorrection(currentAIQuestion) : undefined}
+      />
+
+      {/* ============================================================== */}
+      {/* 9. Modal: Revisão e Limpeza em Lote por IA */}
+      {/* ============================================================== */}
+      <QuizAIBatchModal
+        isOpen={isAIBatchModalOpen}
+        selectedIds={selectedQuestionIds}
+        unreviewedCount={unreviewedCount}
+        onClose={() => setIsAIBatchModalOpen(false)}
+        onSuccess={(msg) => {
+          setNotification({ type: 'success', message: msg });
+          setSelectedQuestionIds([]);
+          fetchQuestions();
+          fetchStoredCategories();
+        }}
+      />
     </div>
   );
 };

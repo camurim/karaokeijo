@@ -182,6 +182,7 @@ class QuizQuestion(Base):
     )
     category: Mapped[str] = mapped_column(String(50), default="geral", nullable=False)
     is_manual: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    ai_reviewed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
     # Relationships

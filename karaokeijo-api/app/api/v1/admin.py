@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import io
 import os
@@ -19,6 +20,7 @@ from app.models.models import (
     MediaType,
     Participant,
     QueueStatus,
+    QuizDifficulty,
     QuizQuestion,
     SelectionMode,
     SessionSetting,
@@ -51,10 +53,21 @@ from app.schemas.schemas import (
     QuizTranslateResponse,
     QuizCategoryItem,
     QuizStoredCategoryItem,
+    QuizAICorrectRequest,
+    QuizAICorrectResponse,
+    QuizBatchAICleanRequest,
+    QuizBatchAICleanResponse,
+    QuizComparisonItem,
+    QuizQuestionInput,
+    QuizQuestionOutput,
 )
 from app.services.translation_service import (
     OPENTDB_CATEGORIES,
     translate_stored_questions,
+)
+from app.services.quiz_ai_service import (
+    check_ai_api_key,
+    review_quiz_questions,
 )
 from app.services.game_service import (
     configure_game_session,
@@ -749,6 +762,263 @@ async def translate_existing_quiz_questions(
         target_lang=result["target_lang"],
         message=result["message"],
         questions=questions_read,
+    )
+
+
+# ------------------------------------------
+# Revisão e Correção Inteligente por IA
+# ------------------------------------------
+@router.post(
+    "/quiz/ai-correct",
+    response_model=QuizAICorrectResponse,
+    summary="Revisão inteligente de perguntas de quiz por IA com preview comparativo",
+)
+async def ai_correct_quiz(
+    payload: QuizAICorrectRequest,
+    auto_apply: Optional[bool] = Query(
+        None, description="Se fornecido via query parameter, sobrescreve a flag auto_apply do corpo JSON"
+    ),
+    db: Session = Depends(get_db),
+):
+    """
+    Submete perguntas de quiz a um modelo de Inteligência Artificial para correção cultural e linguística
+    (EN -> PT-BR), preservando estritamente nomes próprios de bandas, artistas, títulos de músicas, álbuns
+    e mantendo o gabarito.
+
+    - Recebe uma lista de IDs salvos no banco SQLite ou os dados de uma questão avulsa.
+    - Dispara a revisão pelo serviço de IA.
+    - Retorna o preview comparativo (Antes vs Depois) ou já atualiza diretamente os registros no banco SQLite
+      caso 'auto_apply' seja True.
+    """
+    check_ai_api_key()
+
+    should_auto_apply = auto_apply if auto_apply is not None else payload.auto_apply
+
+    inputs: List[QuizQuestionInput] = []
+    db_records_map: Dict[int, QuizQuestion] = {}
+
+    if payload.question_ids is not None:
+        if len(payload.question_ids) == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="A lista 'question_ids' foi fornecida vazia.",
+            )
+        db_questions = (
+            db.query(QuizQuestion)
+            .filter(QuizQuestion.id.in_(payload.question_ids))
+            .all()
+        )
+        if not db_questions:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Nenhuma pergunta de quiz foi encontrada para os IDs informados.",
+            )
+
+        for q in db_questions:
+            db_records_map[q.id] = q
+            opts = q.options if isinstance(q.options, list) else []
+            inputs.append(
+                QuizQuestionInput(
+                    id=q.id,
+                    question=q.question,
+                    options=opts,
+                    correct_option_index=q.correct_option_index,
+                    category=q.category,
+                    difficulty=q.difficulty,
+                )
+            )
+
+    elif payload.single_question is not None:
+        inputs.append(payload.single_question)
+        if payload.single_question.id:
+            existing = (
+                db.query(QuizQuestion)
+                .filter(QuizQuestion.id == payload.single_question.id)
+                .first()
+            )
+            if existing:
+                db_records_map[existing.id] = existing
+
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="É obrigatório fornecer 'question_ids' ou 'single_question' no payload.",
+        )
+
+    # Dispara a revisão pelo serviço de IA
+    reviewed_outputs = await review_quiz_questions(inputs)
+
+    items: List[QuizComparisonItem] = []
+    outputs_by_id = {out.id: out for out in reviewed_outputs if out.id is not None}
+
+    for idx, inp in enumerate(inputs):
+        matched_out = None
+        if inp.id is not None and inp.id in outputs_by_id:
+            matched_out = outputs_by_id[inp.id]
+        elif idx < len(reviewed_outputs):
+            matched_out = reviewed_outputs[idx]
+
+        if not matched_out:
+            continue
+
+        applied = False
+
+        if should_auto_apply:
+            if inp.id is not None and inp.id in db_records_map:
+                record = db_records_map[inp.id]
+                record.question = matched_out.question
+                record.options = matched_out.options
+                record.correct_option_index = matched_out.correct_option_index
+                if matched_out.category:
+                    record.category = matched_out.category
+                record.ai_reviewed = True
+                applied = True
+            elif payload.single_question is not None and inp.id is None:
+                # Questão avulsa nova gravada no banco
+                new_q = QuizQuestion(
+                    question=matched_out.question,
+                    options=matched_out.options,
+                    correct_option_index=matched_out.correct_option_index,
+                    difficulty=inp.difficulty or QuizDifficulty.MEDIUM.value,
+                    category=matched_out.category or inp.category or "geral",
+                    is_manual=True,
+                    ai_reviewed=True,
+                )
+                db.add(new_q)
+                db.commit()
+                db.refresh(new_q)
+                matched_out.id = new_q.id
+                applied = True
+
+        items.append(
+            QuizComparisonItem(
+                id=matched_out.id or inp.id,
+                applied=applied,
+                before=inp,
+                after=matched_out,
+            )
+        )
+
+    if should_auto_apply:
+        db.commit()
+        msg = f"{len(items)} pergunta(s) revisada(s) e atualizada(s) no banco de dados SQLite com sucesso."
+    else:
+        msg = f"{len(items)} pergunta(s) revisada(s) com sucesso (modo pré-visualização, alterações não persistidas)."
+
+    return QuizAICorrectResponse(
+        success=True,
+        auto_applied=should_auto_apply,
+        total_processed=len(items),
+        items=items,
+        message=msg,
+    )
+
+
+@router.post(
+    "/quiz/batch-ai-clean",
+    response_model=QuizBatchAICleanResponse,
+    summary="Limpeza e revisão em lote por IA de perguntas externas não revisadas",
+)
+async def batch_ai_clean_quiz_questions(
+    payload: Optional[QuizBatchAICleanRequest] = None,
+    batch_size: int = Query(5, ge=1, le=20, description="Tamanho de cada lote enviado à IA se payload não fornecido"),
+    max_questions: Optional[int] = Query(None, ge=1, le=200, description="Limite máximo total se payload não fornecido"),
+    db: Session = Depends(get_db),
+):
+    """
+    Processa em lotes (batching) todas as questões cadastradas via API externa (is_manual=False)
+    que ainda não tenham sido marcadas como revisadas por IA (ai_reviewed=False).
+
+    Aplica as diretrizes para sanar traduções literais e preservação de termos musicais/culturais,
+    atualizando os registros e marcando a flag ai_reviewed=True no SQLite.
+    """
+    check_ai_api_key()
+
+    req_batch_size = payload.batch_size if payload else batch_size
+    req_max_questions = payload.max_questions if payload else max_questions
+    req_delay = payload.delay_between_batches if payload else 0.5
+
+    query = (
+        db.query(QuizQuestion)
+        .filter(QuizQuestion.is_manual == False, QuizQuestion.ai_reviewed == False)
+        .order_by(QuizQuestion.id.asc())
+    )
+
+    total_unreviewed = query.count()
+
+    if total_unreviewed == 0:
+        return QuizBatchAICleanResponse(
+            total_found=0,
+            total_cleaned=0,
+            remaining_unreviewed=0,
+            message="Nenhuma pergunta de API externa pendente de revisão por IA encontrada no banco.",
+            items=[],
+        )
+
+    questions_to_process = query.limit(req_max_questions).all() if req_max_questions else query.all()
+
+    cleaned_items: List[QuizComparisonItem] = []
+
+    # Processamento em lotes controlados
+    for start_idx in range(0, len(questions_to_process), req_batch_size):
+        chunk = questions_to_process[start_idx : start_idx + req_batch_size]
+
+        chunk_inputs: List[QuizQuestionInput] = [
+            QuizQuestionInput(
+                id=q.id,
+                question=q.question,
+                options=q.options if isinstance(q.options, list) else [],
+                correct_option_index=q.correct_option_index,
+                category=q.category,
+                difficulty=q.difficulty,
+            )
+            for q in chunk
+        ]
+
+        reviewed_outputs = await review_quiz_questions(chunk_inputs)
+        outputs_by_id = {out.id: out for out in reviewed_outputs if out.id is not None}
+
+        for idx, q_record in enumerate(chunk):
+            matched_out = outputs_by_id.get(q_record.id)
+            if not matched_out and idx < len(reviewed_outputs):
+                matched_out = reviewed_outputs[idx]
+
+            if matched_out:
+                before_inp = chunk_inputs[idx]
+                q_record.question = matched_out.question
+                q_record.options = matched_out.options
+                q_record.correct_option_index = matched_out.correct_option_index
+                if matched_out.category:
+                    q_record.category = matched_out.category
+                q_record.ai_reviewed = True
+
+                cleaned_items.append(
+                    QuizComparisonItem(
+                        id=q_record.id,
+                        applied=True,
+                        before=before_inp,
+                        after=matched_out,
+                    )
+                )
+
+        db.commit()
+
+        # Delay entre lotes para respeitar rate limit do provedor
+        if start_idx + req_batch_size < len(questions_to_process) and req_delay > 0:
+            await asyncio.sleep(req_delay)
+
+    remaining_count = (
+        db.query(QuizQuestion)
+        .filter(QuizQuestion.is_manual == False, QuizQuestion.ai_reviewed == False)
+        .count()
+    )
+
+    return QuizBatchAICleanResponse(
+        total_found=total_unreviewed,
+        total_cleaned=len(cleaned_items),
+        remaining_unreviewed=remaining_count,
+        message=f"{len(cleaned_items)} pergunta(s) externa(s) revisada(s) e limpa(s) por IA com sucesso.",
+        items=cleaned_items,
     )
 
 

@@ -28,8 +28,14 @@ class Settings(BaseSettings):
     # LRCLIB API URL
     LRCLIB_API_URL: str = "https://lrclib.net/api"
 
+    # AI Generativa / Quiz Review
+    AI_API_KEY: Optional[str] = None
+    AI_MODEL_NAME: str = "gemini-3.5-flash"
+    AI_PROVIDER: Optional[str] = None
+    AI_BASE_URL: Optional[str] = None
+
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(".env", "../.env"),
         env_file_encoding="utf-8",
         case_sensitive=True,
         extra="ignore",

@@ -197,7 +197,63 @@ export interface QuizQuestionItem {
   difficulty: 'easy' | 'medium' | 'hard' | string;
   category: string;
   is_manual: boolean;
+  ai_reviewed?: boolean;
   created_at?: string;
+}
+
+export interface QuizQuestionInput {
+  id?: number;
+  question: string;
+  options: string[];
+  correct_option_index: number;
+  original_question?: string;
+  original_options?: string[];
+  category?: string;
+  difficulty?: string;
+}
+
+export interface QuizQuestionOutput {
+  id?: number;
+  question: string;
+  options: string[];
+  correct_option_index: number;
+  explanation?: string;
+  category?: string;
+}
+
+export interface QuizComparisonItem {
+  id?: number;
+  applied: boolean;
+  before: QuizQuestionInput;
+  after: QuizQuestionOutput;
+}
+
+export interface QuizAICorrectRequest {
+  question_ids?: number[];
+  single_question?: QuizQuestionInput;
+  auto_apply?: boolean;
+}
+
+export interface QuizAICorrectResponse {
+  success: boolean;
+  auto_applied: boolean;
+  total_processed: number;
+  items: QuizComparisonItem[];
+  message: string;
+}
+
+export interface QuizBatchAICleanRequest {
+  batch_size?: number;
+  max_questions?: number;
+  delay_between_batches?: number;
+}
+
+export interface QuizBatchAICleanResponse {
+  total_found: number;
+  total_cleaned: number;
+  remaining_unreviewed: number;
+  message: string;
+  items?: QuizComparisonItem[];
 }
 
 export interface QuizQuestionFormData {
