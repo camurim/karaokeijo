@@ -1,15 +1,18 @@
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 import enum
+import uuid
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from app.models.models import (
     ChampionshipSubmode,
     GameMode,
     GameState,
     MediaType,
+    PlanType,
     QueueStatus,
     QuizDifficulty,
     SelectionMode,
+    SubscriptionStatus,
 )
 
 
@@ -426,6 +429,7 @@ class TrackBase(BaseModel):
     cover_image_url: Optional[str] = Field(None, description="URL ou caminho no MinIO da imagem de arte/capa da música")
     lyrics_lrc: Optional[str] = Field(None, description="Conteúdo de letra LRC sincronizada ou caminho do arquivo")
     duration: Optional[float] = Field(None, ge=0, description="Duração em segundos")
+    is_public_library: bool = Field(False, description="Se True (e owner_id=None), música licenciada disponível a todos os assinantes")
 
 
 class TrackCreate(TrackBase):
@@ -440,10 +444,12 @@ class TrackUpdate(BaseModel):
     cover_image_url: Optional[str] = None
     lyrics_lrc: Optional[str] = None
     duration: Optional[float] = Field(None, ge=0)
+    is_public_library: Optional[bool] = None
 
 
 class TrackRead(TrackBase):
     id: int
+    owner_id: Optional[uuid.UUID] = None
     cover_url: Optional[str] = None
     streaming_url: Optional[str] = None
     created_at: datetime
@@ -739,6 +745,7 @@ class MediaUploadRequest(BaseModel):
     content_type: str = Field(..., description="MIME content-type (ex: 'audio/mpeg', 'video/mp4')")
     folder: str = Field("geral", description="Pasta de destino (ex: 'nacionais', 'rock', 'geral' ou aninhada)")
     file_category: FileCategory = Field(FileCategory.AUDIO, description="Categoria do arquivo ('audio', 'video', 'lyrics')")
+    is_public_library: bool = Field(False, description="Apenas superadmins: envia para shared/tracks/... como música pública licenciada")
 
 
 class MediaUploadResponse(BaseModel):
@@ -755,8 +762,156 @@ class MediaConfirmUploadRequest(BaseModel):
     duration: Optional[float] = Field(None, description="Duração da faixa em segundos (opcional)")
     folder: Optional[str] = Field(None, description="Pasta/categoria onde foi alocada")
     track_id: Optional[int] = Field(None, description="ID opcional de uma faixa existente para vincular letra .lrc")
+    is_public_library: bool = Field(False, description="Apenas superadmins: marca a música como biblioteca pública licenciada")
 
 
 class MediaFoldersResponse(BaseModel):
     folders: List[str] = Field(default_factory=list, description="Lista de pastas e prefixos catalogados")
+
+
+# ==========================================
+# Auth, Multi-Tenant & Subscription Schemas
+# ==========================================
+class UserRegisterRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=255, description="E-mail único do assinante")
+    password: str = Field(..., min_length=6, max_length=128, description="Senha (mínimo 6 caracteres)")
+    full_name: str = Field(..., min_length=2, max_length=150, description="Nome completo do assinante")
+
+    @field_validator("email")
+    @classmethod
+    def validate_email_format(cls, v: str) -> str:
+        cleaned = v.strip().lower()
+        if "@" not in cleaned or "." not in cleaned.split("@")[-1]:
+            raise ValueError("Informe um endereço de e-mail válido.")
+        return cleaned
+
+
+class UserLoginRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=255)
+    password: str = Field(..., min_length=1, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, v: str) -> str:
+        return v.strip().lower()
+
+
+class RefreshTokenRequest(BaseModel):
+    refresh_token: str = Field(..., min_length=10)
+
+
+class UserRead(BaseModel):
+    id: Optional[uuid.UUID] = None
+    email: str
+    full_name: str
+    is_superadmin: bool = False
+    subscription_status: SubscriptionStatus
+    plan_type: PlanType
+    current_period_end: Optional[datetime] = None
+    grace_period_end: Optional[datetime] = None
+    stripe_customer_id: Optional[str] = None
+    gateway_customer_id: Optional[str] = None
+    created_at: Optional[datetime] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class UserMeResponse(UserRead):
+    app_mode: str
+    days_remaining: int = 0
+    grace_days_remaining: int = 0
+    in_grace_period: bool = False
+    is_subscription_valid: bool = True
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+    expires_in: int
+    user: UserMeResponse
+
+
+# ==========================================
+# Billing, Checkout & Webhook Schemas
+# ==========================================
+class BillingPlanRead(BaseModel):
+    id: str = Field(..., description="Identificador do plano ('trial', 'single_pass', 'pro_recurring')")
+    name: str
+    description: str
+    plan_type: PlanType
+    checkout_mode: Optional[str] = Field(None, description="'payment', 'subscription' ou None (trial)")
+    price_cents: int
+    currency: str = "BRL"
+    billing_interval: Optional[str] = Field(None, description="'month', 'one_time' ou 'trial'")
+    duration_days: int
+    grace_period_days: int = 3
+    requires_credit_card: bool = False
+    benefits: List[str] = Field(default_factory=list)
+
+
+class BillingPlansResponse(BaseModel):
+    provider: str
+    grace_period_days: int
+    grace_period_policy: str
+    plans: List[BillingPlanRead]
+
+
+class CreateCheckoutRequest(BaseModel):
+    plan_id: str = Field(..., description="Plano escolhido: 'single_pass' ou 'pro_recurring'")
+    user_email: Optional[str] = Field(
+        None, description="E-mail do comprador (obrigatório quando comprando pela Landing Page sem login)"
+    )
+    full_name: Optional[str] = Field(None, max_length=150, description="Nome do comprador (opcional na Landing Page)")
+    success_url: Optional[str] = Field(None, description="URL de retorno após pagamento aprovado")
+    cancel_url: Optional[str] = Field(None, description="URL de retorno caso o checkout seja cancelado")
+
+    @field_validator("plan_id")
+    @classmethod
+    def validate_plan_id(cls, v: str) -> str:
+        cleaned = v.strip().lower()
+        if cleaned not in ("single_pass", "pro_recurring"):
+            raise ValueError("plan_id inválido. Use 'single_pass' ou 'pro_recurring'.")
+        return cleaned
+
+    @field_validator("user_email")
+    @classmethod
+    def normalize_optional_email(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip().lower()
+        if "@" not in cleaned or "." not in cleaned.split("@")[-1]:
+            raise ValueError("Informe um endereço de e-mail válido.")
+        return cleaned
+
+
+class CreateCheckoutResponse(BaseModel):
+    checkout_url: str
+    session_id: str
+    provider: str
+    mode: str
+    plan_id: str
+    user_id: uuid.UUID
+    is_new_account: bool = False
+
+
+class CustomerPortalRequest(BaseModel):
+    return_url: Optional[str] = Field(None, description="URL de retorno após sair do portal de faturamento")
+
+
+class CustomerPortalResponse(BaseModel):
+    portal_url: str
+    provider: str
+
+
+class WebhookProcessResponse(BaseModel):
+    received: bool = True
+    event_id: str
+    event_type: str
+    already_processed: bool = False
+    action: str
+    user_id: Optional[uuid.UUID] = None
+    subscription_status: Optional[str] = None
+    onboarding_token: Optional[str] = None
+
 

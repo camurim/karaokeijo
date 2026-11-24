@@ -16,6 +16,20 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def build_room_key(
+    owner_id: Optional[Any] = None,
+    session_id: Optional[Any] = None,
+) -> str:
+    """Gera a chave de isolamento de sala WebSocket por tenant (owner_id) e/ou session_id."""
+    if owner_id is not None and session_id is not None:
+        return f"tenant:{owner_id}:session:{session_id}"
+    if owner_id is not None:
+        return f"tenant:{owner_id}"
+    if session_id is not None:
+        return f"session:{session_id}"
+    return "home"
+
+
 @dataclass
 class ClientConnection:
     websocket: WebSocket
@@ -23,18 +37,24 @@ class ClientConnection:
     participant_id: Optional[int] = None
     participant_name: Optional[str] = None
     token: Optional[str] = None
+    room_key: str = "home"
+    owner_id: Optional[str] = None
+    session_id: Optional[int] = None
     connected_at: datetime = field(default_factory=_utc_now)
 
 
 class ConnectionManager:
     """
     Gerenciador nativo de conexões WebSocket para sincronização em tempo real
-    entre o Player central (TV/Telão) e as telas Mobile dos participantes.
+    entre o Player central (TV/Telão) e as telas Mobile dos participantes,
+    com isolamento de salas por tenant (owner_id) e/ou session_id.
     """
 
     def __init__(self):
         # Mapeamento do websocket para os metadados da conexão
         self.active_connections: Dict[WebSocket, ClientConnection] = {}
+        # Conexões isoladas por sala (tenant/sessão)
+        self.rooms: Dict[str, Set[WebSocket]] = {}
         # Conexões ativas do Player (TV / Telão)
         self.player_connections: Set[WebSocket] = set()
         # Conexões indexadas por participant_id (um participante pode ter abas/reconexões)
@@ -49,18 +69,26 @@ class ConnectionManager:
         participant_id: Optional[int] = None,
         participant_name: Optional[str] = None,
         token: Optional[str] = None,
+        room_key: str = "home",
+        owner_id: Optional[str] = None,
+        session_id: Optional[int] = None,
     ) -> ClientConnection:
-        """Aceita o handshake WebSocket e registra o cliente no canal adequado."""
+        """Aceita o handshake WebSocket e registra o cliente no canal e sala adequados."""
         await websocket.accept()
+        effective_room = room_key or build_room_key(owner_id=owner_id, session_id=session_id)
         conn = ClientConnection(
             websocket=websocket,
             client_type=client_type,
             participant_id=participant_id,
             participant_name=participant_name,
             token=token,
+            room_key=effective_room,
+            owner_id=str(owner_id) if owner_id is not None else None,
+            session_id=session_id,
             connected_at=_utc_now(),
         )
         self.active_connections[websocket] = conn
+        self.rooms.setdefault(effective_room, set()).add(websocket)
 
         if client_type == "player":
             self.player_connections.add(websocket)
@@ -88,6 +116,12 @@ class ConnectionManager:
         conn = self.active_connections.pop(websocket, None)
         if not conn:
             return
+
+        room_sockets = self.rooms.get(conn.room_key)
+        if room_sockets:
+            room_sockets.discard(websocket)
+            if not room_sockets:
+                self.rooms.pop(conn.room_key, None)
 
         if conn.client_type == "player":
             self.player_connections.discard(websocket)
@@ -140,16 +174,27 @@ class ConnectionManager:
 
         return success_count
 
-    async def broadcast(self, event: str, data: Any = None) -> int:
+    async def broadcast(
+        self,
+        event: str,
+        data: Any = None,
+        room_key: Optional[str] = None,
+    ) -> int:
         """
-        Transmite evento para TODOS os clientes conectados (Player central + Celulares).
-        Formato da mensagem: {"event": event_name, "data": data}
+        Transmite evento para os clientes conectados.
+        Quando 'room_key' é fornecido, envia EXCLUSIVAMENTE para a sala daquele tenant/sessão,
+        impedindo vazamento de eventos entre festas diferentes no modo SaaS.
         """
         payload = json.dumps({"event": event, "data": data or {}})
         dead_connections = []
         sent_count = 0
 
-        for ws in list(self.active_connections.keys()):
+        if room_key is not None:
+            targets = list(self.rooms.get(room_key, set()))
+        else:
+            targets = list(self.active_connections.keys())
+
+        for ws in targets:
             try:
                 await ws.send_text(payload)
                 sent_count += 1
@@ -162,13 +207,22 @@ class ConnectionManager:
 
         return sent_count
 
-    async def broadcast_to_players(self, event: str, data: Any = None) -> int:
-        """Transmite evento exclusivamente para telas de Player (TV/Telão)."""
+    async def broadcast_to_players(
+        self,
+        event: str,
+        data: Any = None,
+        room_key: Optional[str] = None,
+    ) -> int:
+        """Transmite evento exclusivamente para telas de Player (TV/Telão), opcionalmente filtrado por sala."""
         payload = json.dumps({"event": event, "data": data or {}})
         dead_connections = []
         sent_count = 0
 
         for ws in list(self.player_connections):
+            if room_key is not None:
+                conn = self.active_connections.get(ws)
+                if not conn or conn.room_key != room_key:
+                    continue
             try:
                 await ws.send_text(payload)
                 sent_count += 1
@@ -389,13 +443,14 @@ class ConnectionManager:
         }
         await self.broadcast("GAME_OVER", payload)
 
-    def get_stats(self) -> Dict[str, int]:
-        """Retorna estatísticas de conexões ativas."""
+    def get_stats(self) -> Dict[str, Any]:
+        """Retorna estatísticas de conexões ativas e salas isoladas."""
         return {
             "total_connections": len(self.active_connections),
             "players_connected": len(self.player_connections),
             "authenticated_mobiles": len(self.mobile_connections),
             "anonymous_mobiles": len(self.anonymous_mobile_connections),
+            "rooms_count": len(self.rooms),
         }
 
 

@@ -1,6 +1,7 @@
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
+from app.api.deps import PrincipalUser, get_tenant_owner_id, require_active_subscription
 from app.core.database import get_db
 from app.models.models import GameMode, GameSession, GameState, QuizQuestion
 from app.schemas.schemas import (
@@ -46,6 +47,7 @@ async def setup_session(
     payload: GameSessionCreate,
     reset_scores: bool = Query(False, description="Zera as pontuações dos participantes"),
     db: Session = Depends(get_db),
+    current_user: PrincipalUser = Depends(require_active_subscription),
 ):
     """
     Configura os parâmetros da partida:
@@ -54,6 +56,7 @@ async def setup_session(
     - Quantidade limite de músicas para encerramento.
     - Modo de escolha ('random' ou 'voting').
     """
+    _ = get_tenant_owner_id(current_user)
     return await configure_game_session(
         db=db,
         game_mode=payload.game_mode.value,

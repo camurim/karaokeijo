@@ -28,6 +28,8 @@ export interface Participant {
 
 export interface Track {
   id: number;
+  owner_id?: string | null;
+  is_public_library?: boolean;
   title: string;
   artist: string;
   media_type: MediaType;
@@ -38,6 +40,44 @@ export interface Track {
   cover_url?: string | null;
   lyrics_lrc?: string | null;
   duration?: number | null;
+}
+
+export type AppMode = 'saas' | 'home';
+export type SubscriptionStatus = 'trialing' | 'active' | 'grace_period' | 'expired' | 'canceled';
+export type PlanType = 'trial' | 'one_time' | 'recurring';
+
+export interface AuthUser {
+  id: string | null;
+  email: string;
+  full_name: string;
+  is_superadmin: boolean;
+  subscription_status: SubscriptionStatus;
+  plan_type: PlanType;
+  current_period_end?: string | null;
+  grace_period_end?: string | null;
+  stripe_customer_id?: string | null;
+  gateway_customer_id?: string | null;
+  created_at?: string | null;
+  app_mode: AppMode;
+  days_remaining: number;
+  grace_days_remaining: number;
+  in_grace_period: boolean;
+  is_subscription_valid: boolean;
+}
+
+export interface BillingPlan {
+  id: 'trial' | 'single_pass' | 'pro_recurring' | string;
+  name: string;
+  description: string;
+  plan_type: PlanType;
+  checkout_mode?: 'payment' | 'subscription' | null;
+  price_cents: number;
+  currency: string;
+  billing_interval?: string | null;
+  duration_days: number;
+  grace_period_days: number;
+  requires_credit_card: boolean;
+  benefits: string[];
 }
 
 export interface QueueItemPayload {

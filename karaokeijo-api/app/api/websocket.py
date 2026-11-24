@@ -3,7 +3,8 @@ import logging
 from typing import Optional
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect, status
 from app.core.database import SessionLocal
-from app.core.websocket_manager import ws_manager
+from app.core.security import decode_jwt_token
+from app.core.websocket_manager import build_room_key, ws_manager
 from app.models.models import Participant
 from app.services.player_service import (
     calculate_leaderboard,
@@ -21,16 +22,33 @@ async def handle_websocket_connection(
     websocket: WebSocket,
     token: Optional[str] = None,
     client_type: Optional[str] = None,
+    session_id: Optional[int] = None,
+    owner_id: Optional[str] = None,
+    access_token: Optional[str] = None,
 ) -> None:
     """
     Controlador central de ciclo de vida de WebSocket para o Player e Mobile.
-    Realiza autenticação de participantes, registro de papel e envio de snapshot inicial.
+    Realiza autenticação de participantes, isolamento de sala por tenant/sessão e envio de snapshot inicial.
     """
     resolved_client_type = "mobile"
     participant = None
+    resolved_owner_id: Optional[str] = owner_id
     db = SessionLocal()
 
     try:
+        # Resolve owner_id a partir do JWT (Player / Admin no modo SaaS)
+        if access_token and not resolved_owner_id:
+            try:
+                jwt_payload = decode_jwt_token(access_token, expected_type="access")
+                resolved_owner_id = str(jwt_payload.get("sub"))
+            except Exception as exc:
+                logger.warning(f"[WS Auth] JWT inválido no handshake: {exc}")
+                await websocket.close(
+                    code=status.WS_1008_POLICY_VIOLATION,
+                    reason="Token JWT inválido ou expirado.",
+                )
+                return
+
         # 1. Identificação do Player central (TV/Telão)
         if (
             (token and token.strip().upper() in ("PLAYER", "TELAO", "TV"))
@@ -60,18 +78,26 @@ async def handle_websocket_connection(
                 )
                 return
 
+            if participant.owner_id is not None and not resolved_owner_id:
+                resolved_owner_id = str(participant.owner_id)
+
             resolved_client_type = "mobile"
         else:
             # Sem token informado: se solicitado player, player; caso contrário mobile anônimo/espectador
             resolved_client_type = "player" if client_type == "player" else "mobile"
 
-        # 3. Registra a conexão autenticada no WebSocket Manager
+        room_key = build_room_key(owner_id=resolved_owner_id, session_id=session_id)
+
+        # 3. Registra a conexão autenticada e isolada na sala do WebSocket Manager
         await ws_manager.connect(
             websocket=websocket,
             client_type=resolved_client_type,
             participant_id=participant.id if participant else None,
             participant_name=participant.name if participant else None,
             token=participant.token if participant else token,
+            room_key=room_key,
+            owner_id=resolved_owner_id,
+            session_id=session_id,
         )
 
         # 4. Prepara e despacha o snapshot inicial de estado para o cliente
@@ -83,6 +109,8 @@ async def handle_websocket_connection(
 
         initial_state = {
             "client_type": resolved_client_type,
+            "room_key": room_key,
+            "owner_id": resolved_owner_id,
             "participant": {
                 "id": participant.id,
                 "name": participant.name,
@@ -142,12 +170,22 @@ async def websocket_session_endpoint(
     websocket: WebSocket,
     token: Optional[str] = Query(None, description="Token de acesso do participante ou 'PLAYER'"),
     client_type: Optional[str] = Query(None, description="Tipo de cliente ('player' ou 'mobile')"),
+    session_id: Optional[int] = Query(None, description="ID da sessão para isolamento de sala"),
+    owner_id: Optional[str] = Query(None, description="UUID do tenant (assinante) para isolamento de sala"),
+    access_token: Optional[str] = Query(None, description="JWT do assinante/player no modo SaaS"),
 ):
     """
-    Canal WebSocket autenticado para Telão (Player) e Celulares (Mobile).
-    Suporta query parameter ?token=... para vincular o participante ao WebSocket.
+    Canal WebSocket autenticado e isolado por sala (owner_id / session_id)
+    para Telão (Player) e Celulares (Mobile).
     """
-    await handle_websocket_connection(websocket, token=token, client_type=client_type)
+    await handle_websocket_connection(
+        websocket,
+        token=token,
+        client_type=client_type,
+        session_id=session_id,
+        owner_id=owner_id,
+        access_token=access_token,
+    )
 
 
 @router.websocket("/ws")

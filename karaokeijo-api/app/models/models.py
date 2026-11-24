@@ -2,6 +2,7 @@ from datetime import datetime
 from typing import List, Optional
 import enum
 import secrets
+import uuid
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
@@ -13,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    Uuid,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
@@ -21,6 +23,18 @@ from app.core.database import Base
 # ==========================================
 # Enumerations
 # ==========================================
+class SubscriptionStatus(str, enum.Enum):
+    TRIALING = "trialing"
+    ACTIVE = "active"
+    GRACE_PERIOD = "grace_period"
+    EXPIRED = "expired"
+    CANCELED = "canceled"
+
+
+class PlanType(str, enum.Enum):
+    TRIAL = "trial"
+    ONE_TIME = "one_time"
+    RECURRING = "recurring"
 class MediaType(str, enum.Enum):
     LOCAL_AUDIO = "local_audio"
     LOCAL_VIDEO = "local_video"
@@ -66,10 +80,70 @@ class QuizDifficulty(str, enum.Enum):
 # ==========================================
 # Database Models
 # ==========================================
+class User(Base):
+    """Assinante / Tenant da plataforma SaaS."""
+
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True
+    )
+    email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
+    hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
+    full_name: Mapped[str] = mapped_column(String(150), nullable=False)
+    is_superadmin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+    # Assinatura & Ciclo de Vida (Trial 3d + Carência 3d)
+    subscription_status: Mapped[str] = mapped_column(
+        String(20), default=SubscriptionStatus.TRIALING.value, nullable=False, index=True
+    )
+    plan_type: Mapped[str] = mapped_column(
+        String(20), default=PlanType.TRIAL.value, nullable=False
+    )
+    current_period_end: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    grace_period_end: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+    # Identificadores de Gateway de Pagamento (Stripe / Mercado Pago / Asaas etc.)
+    stripe_customer_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, index=True)
+    gateway_customer_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, index=True)
+    needs_password_setup: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+    # Relationships
+    participants: Mapped[List["Participant"]] = relationship(
+        "Participant", back_populates="owner", cascade="all, delete-orphan"
+    )
+    game_sessions: Mapped[List["GameSession"]] = relationship(
+        "GameSession", back_populates="owner", cascade="all, delete-orphan"
+    )
+    tracks: Mapped[List["Track"]] = relationship(
+        "Track", back_populates="owner", cascade="all, delete-orphan"
+    )
+    playlists: Mapped[List["Playlist"]] = relationship(
+        "Playlist", back_populates="owner", cascade="all, delete-orphan"
+    )
+    queue_items: Mapped[List["QueueItem"]] = relationship(
+        "QueueItem", back_populates="owner", cascade="all, delete-orphan"
+    )
+    quiz_questions: Mapped[List["QuizQuestion"]] = relationship(
+        "QuizQuestion", back_populates="owner", cascade="all, delete-orphan"
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<User id={self.id} email='{self.email}' "
+            f"status='{self.subscription_status}' plan='{self.plan_type}'>"
+        )
+
+
 class Participant(Base):
     __tablename__ = "participants"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
+    owner_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     name: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     session_id: Mapped[str] = mapped_column(String(128), unique=True, index=True, nullable=False)
     token: Mapped[str] = mapped_column(
@@ -87,6 +161,7 @@ class Participant(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
     # Relationships
+    owner: Mapped[Optional["User"]] = relationship("User", back_populates="participants")
     queue_items: Mapped[List["QueueItem"]] = relationship(
         "QueueItem", back_populates="participant", cascade="all, delete-orphan"
     )
@@ -115,6 +190,9 @@ class GameSession(Base):
     __tablename__ = "game_sessions"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
+    owner_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     game_mode: Mapped[str] = mapped_column(
         String(20), default=GameMode.INFINITE.value, nullable=False
@@ -148,6 +226,7 @@ class GameSession(Base):
     )
 
     # Relationships
+    owner: Mapped[Optional["User"]] = relationship("User", back_populates="game_sessions")
     quiz_answers: Mapped[List["QuizAnswer"]] = relationship(
         "QuizAnswer", back_populates="session", cascade="all, delete-orphan"
     )
@@ -172,6 +251,9 @@ class QuizQuestion(Base):
     __tablename__ = "quiz_questions"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
+    owner_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )  # None = pergunta global do sistema; UUID = pergunta privada do assinante
     question: Mapped[str] = mapped_column(Text, nullable=False)
     options: Mapped[list] = mapped_column(JSON, nullable=False)  # JSON list with 4 options
     correct_option_index: Mapped[int] = mapped_column(
@@ -186,6 +268,7 @@ class QuizQuestion(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
     # Relationships
+    owner: Mapped[Optional["User"]] = relationship("User", back_populates="quiz_questions")
     answers: Mapped[List["QuizAnswer"]] = relationship(
         "QuizAnswer", back_populates="question", cascade="all, delete-orphan"
     )
@@ -245,6 +328,12 @@ class Track(Base):
     __tablename__ = "tracks"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
+    owner_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )  # UUID do assinante dono do upload privado; None para biblioteca pública ou modo home
+    is_public_library: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False, index=True
+    )  # True (com owner_id=None) = música licenciada da plataforma disponível para todos os assinantes
     title: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     artist: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     media_type: Mapped[str] = mapped_column(
@@ -257,6 +346,7 @@ class Track(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
     # Relationships
+    owner: Mapped[Optional["User"]] = relationship("User", back_populates="tracks")
     playlist_tracks: Mapped[List["PlaylistTrack"]] = relationship(
         "PlaylistTrack", back_populates="track", cascade="all, delete-orphan"
     )
@@ -272,10 +362,14 @@ class Playlist(Base):
     __tablename__ = "playlists"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
+    owner_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     name: Mapped[str] = mapped_column(String(150), nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
     # Relationships
+    owner: Mapped[Optional["User"]] = relationship("User", back_populates="playlists")
     tracks: Mapped[List["PlaylistTrack"]] = relationship(
         "PlaylistTrack",
         back_populates="playlist",
@@ -315,6 +409,9 @@ class QueueItem(Base):
     __tablename__ = "queue_items"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
+    owner_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     participant_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("participants.id", ondelete="CASCADE"), nullable=False, index=True
     )
@@ -327,7 +424,8 @@ class QueueItem(Base):
     added_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
     # Relationships
-    participant: Mapped["Participant"] = relationship("Participant", back_populates="queue_items")
+    owner: Mapped[Optional["User"]] = relationship("User", back_populates="queue_items")
+    participant: Mapped[Participant] = relationship("Participant", back_populates="queue_items")
     track: Mapped["Track"] = relationship("Track", back_populates="queue_items")
     scores: Mapped[List["Score"]] = relationship(
         "Score", back_populates="queue_item", cascade="all, delete-orphan"
@@ -370,6 +468,9 @@ class SessionSetting(Base):
     __tablename__ = "session_settings"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
+    owner_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     selection_mode: Mapped[str] = mapped_column(
         String(20), default=SelectionMode.RANDOM.value, nullable=False
     )  # 'random' or 'voting'
@@ -401,3 +502,22 @@ class Vote(Base):
 
     def __repr__(self) -> str:
         return f"<Vote id={self.id} queue_item_id={self.queue_item_id} participant_id={self.participant_id}>"
+
+
+class BillingWebhookEvent(Base):
+    """Registro de eventos de webhook processados para garantir idempotência."""
+
+    __tablename__ = "billing_webhook_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True, autoincrement=True)
+    event_id: Mapped[str] = mapped_column(String(128), unique=True, index=True, nullable=False)
+    provider: Mapped[str] = mapped_column(String(30), default="stripe", nullable=False)
+    event_type: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    status: Mapped[str] = mapped_column(String(30), default="processed", nullable=False)
+    processed_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+    def __repr__(self) -> str:
+        return f"<BillingWebhookEvent event_id='{self.event_id}' type='{self.event_type}'>"

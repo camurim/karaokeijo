@@ -228,6 +228,36 @@ class MinioService:
 minio_service = MinioService()
 
 
+def get_track_storage_prefix(
+    owner_id: Optional[Any] = None,
+    is_public_library: bool = False,
+) -> str:
+    """
+    Retorna o prefixo de armazenamento multi-tenant no MinIO:
+    - Biblioteca pública licenciada: 'shared/tracks/'
+    - Upload privado de assinante (SaaS): 'tenants/{owner_id}/tracks/'
+    - Modo Home local (owner_id=None e privado): 'tracks/'
+    """
+    if is_public_library:
+        return "shared/tracks/"
+    if owner_id is not None:
+        return f"tenants/{owner_id}/tracks/"
+    return "tracks/"
+
+
+def build_track_object_key(
+    sanitized_folder: str,
+    file_category: str,
+    file_uuid: str,
+    clean_filename: str,
+    owner_id: Optional[Any] = None,
+    is_public_library: bool = False,
+) -> str:
+    """Monta a chave completa do objeto de mídia no MinIO respeitando o isolamento multi-tenant."""
+    prefix = get_track_storage_prefix(owner_id=owner_id, is_public_library=is_public_library)
+    return f"{prefix}{sanitized_folder}/{file_category}/{file_uuid}_{clean_filename}"
+
+
 def get_media_url(object_name: str, expires_seconds: int = 3600) -> str:
     """Helper shortcut function to get a presigned URL for audio, video or .lrc files."""
     return minio_service.get_media_presigned_url(object_name=object_name, expires_seconds=expires_seconds)

@@ -1,27 +1,62 @@
 import os
-from typing import Generator
-from sqlalchemy import create_engine, text
+from typing import AsyncGenerator, Generator, Optional
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
 from app.core.config import settings
 
-# SQLite requires check_same_thread: False when accessed across multiple threads in FastAPI
+# ==========================================
+# Engine Síncrono (SQLite / PostgreSQL)
+# ==========================================
+sync_url = settings.sync_database_url
+is_sqlite = sync_url.startswith("sqlite")
+
 connect_args = {}
-if settings.DATABASE_URL.startswith("sqlite"):
+engine_kwargs = {"echo": settings.DEBUG, "pool_pre_ping": True}
+
+if is_sqlite:
     connect_args["check_same_thread"] = False
-    # Ensure directory exists for sqlite file if specified
-    db_path = settings.DATABASE_URL.replace("sqlite:///", "")
+    db_path = sync_url.replace("sqlite:///", "")
     if db_path and not db_path.startswith(":memory:"):
         db_dir = os.path.dirname(os.path.abspath(db_path))
         if db_dir:
             os.makedirs(db_dir, exist_ok=True)
+else:
+    # Pool tuning para PostgreSQL em produção SaaS
+    engine_kwargs["pool_size"] = 10
+    engine_kwargs["max_overflow"] = 20
 
 engine = create_engine(
-    settings.DATABASE_URL,
+    sync_url,
     connect_args=connect_args,
-    echo=settings.DEBUG,
+    **engine_kwargs,
 )
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+# ==========================================
+# Engine Assíncrono Opcional (PostgreSQL asyncpg / SQLite aiosqlite)
+# ==========================================
+async_engine = None
+AsyncSessionLocal = None
+try:
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    if settings.DATABASE_URL.startswith(("postgresql+asyncpg://", "sqlite+aiosqlite://")):
+        async_engine = create_async_engine(
+            settings.async_database_url,
+            echo=settings.DEBUG,
+            pool_pre_ping=True,
+        )
+        AsyncSessionLocal = async_sessionmaker(
+            bind=async_engine,
+            class_=AsyncSession,
+            expire_on_commit=False,
+            autoflush=False,
+            autocommit=False,
+        )
+except Exception:
+    async_engine = None
+    AsyncSessionLocal = None
 
 Base = declarative_base()
 
@@ -35,39 +70,62 @@ def get_db() -> Generator[Session, None, None]:
         db.close()
 
 
+async def get_async_db() -> AsyncGenerator[Optional[object], None]:
+    """FastAPI async dependency when async_engine (asyncpg/aiosqlite) is enabled."""
+    if AsyncSessionLocal is None:
+        raise RuntimeError(
+            "AsyncSessionLocal não está configurado. Defina DATABASE_URL com driver async (ex: postgresql+asyncpg://)."
+        )
+    async with AsyncSessionLocal() as session:
+        yield session
+
+
+def _add_column_if_missing(conn, table_name: str, column_name: str, ddl_type: str) -> None:
+    """Adiciona coluna de forma idempotente compatível com SQLite e PostgreSQL."""
+    inspector = inspect(conn)
+    if table_name not in inspector.get_table_names():
+        return
+    existing_cols = {col["name"] for col in inspector.get_columns(table_name)}
+    if column_name not in existing_cols:
+        conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {ddl_type}"))
+
+
 def init_db() -> None:
-    """Create all database tables defined in models and run schema migrations."""
-    # Import models here to ensure they are registered with Base.metadata
+    """Cria todas as tabelas e aplica migrações incrementais compatíveis com SQLite e PostgreSQL."""
     from app.models import models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
 
+    uuid_ddl = "UUID" if engine.dialect.name == "postgresql" else "CHAR(32)"
+    bool_false_ddl = "BOOLEAN NOT NULL DEFAULT FALSE" if engine.dialect.name == "postgresql" else "BOOLEAN NOT NULL DEFAULT 0"
+    float_zero_ddl = "DOUBLE PRECISION NOT NULL DEFAULT 0.0" if engine.dialect.name == "postgresql" else "REAL NOT NULL DEFAULT 0.0"
+
     try:
-        with engine.connect() as conn:
-            # Check tracks table
-            tracks_info = conn.execute(text("PRAGMA table_info(tracks)")).fetchall()
-            existing_track_cols = [col[1] for col in tracks_info]
-            if "cover_image_url" not in existing_track_cols:
-                conn.execute(text("ALTER TABLE tracks ADD COLUMN cover_image_url TEXT"))
+        with engine.begin() as conn:
+            # Colunas legadas de tracks
+            _add_column_if_missing(conn, "tracks", "cover_image_url", "TEXT")
+            # Biblioteca híbrida / multi-tenant em tracks
+            _add_column_if_missing(conn, "tracks", "is_public_library", bool_false_ddl)
+            _add_column_if_missing(conn, "tracks", "owner_id", uuid_ddl)
 
-            # Check participants table for scores
-            part_info = conn.execute(text("PRAGMA table_info(participants)")).fetchall()
-            existing_part_cols = [col[1] for col in part_info]
-            if "score_music" not in existing_part_cols:
-                conn.execute(text("ALTER TABLE participants ADD COLUMN score_music REAL NOT NULL DEFAULT 0.0"))
-            if "score_quiz" not in existing_part_cols:
-                conn.execute(text("ALTER TABLE participants ADD COLUMN score_quiz REAL NOT NULL DEFAULT 0.0"))
-            if "total_score" not in existing_part_cols:
-                conn.execute(text("ALTER TABLE participants ADD COLUMN total_score REAL NOT NULL DEFAULT 0.0"))
-            if "bonus_consensus" not in existing_part_cols:
-                conn.execute(text("ALTER TABLE participants ADD COLUMN bonus_consensus REAL NOT NULL DEFAULT 0.0"))
+            # Colunas de pontuação e multi-tenant em participants
+            _add_column_if_missing(conn, "participants", "score_music", float_zero_ddl)
+            _add_column_if_missing(conn, "participants", "score_quiz", float_zero_ddl)
+            _add_column_if_missing(conn, "participants", "total_score", float_zero_ddl)
+            _add_column_if_missing(conn, "participants", "bonus_consensus", float_zero_ddl)
+            _add_column_if_missing(conn, "participants", "owner_id", uuid_ddl)
 
-            # Check quiz_questions table for ai_reviewed
-            quiz_info = conn.execute(text("PRAGMA table_info(quiz_questions)")).fetchall()
-            existing_quiz_cols = [col[1] for col in quiz_info]
-            if "ai_reviewed" not in existing_quiz_cols:
-                conn.execute(text("ALTER TABLE quiz_questions ADD COLUMN ai_reviewed BOOLEAN NOT NULL DEFAULT 0"))
+            # Colunas em quiz_questions
+            _add_column_if_missing(conn, "quiz_questions", "ai_reviewed", bool_false_ddl)
+            _add_column_if_missing(conn, "quiz_questions", "owner_id", uuid_ddl)
 
-            conn.commit()
+            # Isolamento multi-tenant nas demais tabelas
+            _add_column_if_missing(conn, "game_sessions", "owner_id", uuid_ddl)
+            _add_column_if_missing(conn, "playlists", "owner_id", uuid_ddl)
+            _add_column_if_missing(conn, "queue_items", "owner_id", uuid_ddl)
+            _add_column_if_missing(conn, "session_settings", "owner_id", uuid_ddl)
+
+            # Coluna de onboarding pós-checkout em users
+            _add_column_if_missing(conn, "users", "needs_password_setup", bool_false_ddl)
     except Exception as e:
         print(f"[DB migration] Error during automatic migration: {e}")

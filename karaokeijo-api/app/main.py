@@ -19,9 +19,12 @@ from app.services.game_service import handle_track_finished, submit_quiz_answer
 from app.services.queue_service import submit_score
 
 from app.api.v1.admin import router as admin_router
+from app.api.v1.auth import router as auth_router
+from app.api.v1.billing import router as billing_router
 from app.api.v1.mobile import router as mobile_router
 from app.api.v1.player import router as player_router
 from app.api.websocket import router as websocket_router
+from app.core.database import engine, init_db
 
 
 @asynccontextmanager
@@ -46,9 +49,12 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Subscription-Warning"],
 )
 
 # Register REST and WebSocket Routers
+app.include_router(auth_router)
+app.include_router(billing_router)
 app.include_router(admin_router)
 app.include_router(mobile_router)
 app.include_router(player_router)
@@ -62,9 +68,21 @@ def health_check():
         "status": "healthy",
         "app": settings.APP_NAME,
         "version": settings.APP_VERSION,
-        "database": "sqlite",
+        "app_mode": settings.APP_MODE,
+        "database": engine.dialect.name,
         "minio_endpoint": settings.MINIO_ENDPOINT,
         "minio_bucket": settings.MINIO_BUCKET_NAME,
+    }
+
+
+@app.get("/api/system/config", tags=["System"])
+def get_system_config():
+    """Endpoint público leve consultado pelo frontend na inicialização para detectar o modo (saas ou home)."""
+    return {
+        "mode": settings.APP_MODE,
+        "trial_days": settings.TRIAL_DAYS,
+        "grace_period_days": settings.GRACE_PERIOD_DAYS,
+        "payment_provider": settings.PAYMENT_PROVIDER,
     }
 
 

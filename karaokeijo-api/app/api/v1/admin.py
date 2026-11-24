@@ -11,9 +11,10 @@ from datetime import timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
+from app.api.deps import PrincipalUser, get_tenant_owner_id, require_active_subscription
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.minio_client import minio_service
+from app.core.minio_client import build_track_object_key, get_track_storage_prefix, minio_service
 from app.core.websocket_manager import ws_manager
 from app.models.models import (
     GameSession,
@@ -87,7 +88,18 @@ from app.services.qrcode_service import (
     generate_secure_token,
 )
 
-router = APIRouter(prefix="/api/admin", tags=["Admin"])
+router = APIRouter(
+    prefix="/api/admin",
+    tags=["Admin"],
+    dependencies=[Depends(require_active_subscription)],
+)
+
+
+def _apply_track_catalog_filter(query, owner_id):
+    """Filtra catálogo híbrido: músicas públicas licenciadas + músicas privadas do tenant."""
+    if owner_id is not None:
+        return query.filter(or_(Track.is_public_library == True, Track.owner_id == owner_id))
+    return query.filter(or_(Track.is_public_library == True, Track.owner_id.is_(None)))
 
 
 # ==========================================
@@ -102,11 +114,13 @@ router = APIRouter(prefix="/api/admin", tags=["Admin"])
 def create_participant_with_qrcode(
     payload: ParticipantCreate,
     db: Session = Depends(get_db),
+    current_user: PrincipalUser = Depends(require_active_subscription),
 ):
     """
     Cadastra um novo participante, gera um token único e seguro,
     e retorna o payload com a imagem em Base64 do QR Code para a interface mobile.
     """
+    owner_id = get_tenant_owner_id(current_user)
     token = payload.token or generate_secure_token()
     session_id = payload.session_id or token
 
@@ -119,6 +133,7 @@ def create_participant_with_qrcode(
         )
 
     participant = Participant(
+        owner_id=owner_id,
         name=payload.name,
         session_id=session_id,
         token=token,
@@ -146,8 +161,12 @@ def create_participant_with_qrcode(
 def list_participants(
     active_only: bool = False,
     db: Session = Depends(get_db),
+    current_user: PrincipalUser = Depends(require_active_subscription),
 ):
+    owner_id = get_tenant_owner_id(current_user)
     query = db.query(Participant)
+    if owner_id is not None:
+        query = query.filter(Participant.owner_id == owner_id)
     if active_only:
         query = query.filter(Participant.is_active == True)
     return query.order_by(Participant.id.asc()).all()
@@ -250,13 +269,15 @@ class CoverUploadBase64Request(BaseModel):
     filename: Optional[str] = "cover.jpg"
 
 
-@router.get("/tracks", response_model=List[Dict[str, Any]], summary="Lista músicas cadastradas")
+@router.get("/tracks", response_model=List[Dict[str, Any]], summary="Lista músicas cadastradas (catálogo híbrido)")
 def list_tracks(
     q: Optional[str] = Query(None, description="Filtro por título ou artista"),
     media_type: Optional[MediaType] = None,
     db: Session = Depends(get_db),
+    current_user: PrincipalUser = Depends(require_active_subscription),
 ):
-    query = db.query(Track)
+    owner_id = get_tenant_owner_id(current_user)
+    query = _apply_track_catalog_filter(db.query(Track), owner_id)
     if q:
         search_filter = f"%{q.strip()}%"
         query = query.filter((Track.title.ilike(search_filter)) | (Track.artist.ilike(search_filter)))
@@ -273,8 +294,13 @@ def list_tracks(
 
 
 @router.get("/tracks/{track_id}", response_model=Dict[str, Any], summary="Obtém detalhes de uma música")
-def get_track_detail(track_id: int, db: Session = Depends(get_db)):
-    track = db.query(Track).filter(Track.id == track_id).first()
+def get_track_detail(
+    track_id: int,
+    db: Session = Depends(get_db),
+    current_user: PrincipalUser = Depends(require_active_subscription),
+):
+    owner_id = get_tenant_owner_id(current_user)
+    track = _apply_track_catalog_filter(db.query(Track), owner_id).filter(Track.id == track_id).first()
     if not track:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Música não encontrada.")
 
@@ -285,12 +311,23 @@ def get_track_detail(track_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/tracks", response_model=Dict[str, Any], status_code=status.HTTP_201_CREATED, summary="Cadastra nova música")
-def create_track(payload: TrackCreate, db: Session = Depends(get_db)):
+def create_track(
+    payload: TrackCreate,
+    db: Session = Depends(get_db),
+    current_user: PrincipalUser = Depends(require_active_subscription),
+):
     """
-    Cadastra uma faixa no catálogo.
-    Suporta mídias locais (apontando para arquivos no MinIO) e URLs de streaming como YouTube.
+    Cadastra uma faixa no catálogo híbrido.
+    - Assinantes comuns criam faixas privadas associadas ao seu owner_id.
+    - Superadmins podem cadastrar faixas na biblioteca pública (is_public_library=True, owner_id=None).
     """
+    owner_id = get_tenant_owner_id(current_user)
+    is_public = bool(payload.is_public_library and getattr(current_user, "is_superadmin", False))
+    effective_owner_id = None if is_public else owner_id
+
     track = Track(
+        owner_id=effective_owner_id,
+        is_public_library=is_public,
         title=payload.title,
         artist=payload.artist,
         media_type=payload.media_type.value,
@@ -558,9 +595,13 @@ def list_quiz_questions(
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db),
+    current_user: PrincipalUser = Depends(require_active_subscription),
 ):
-    """Retorna perguntas de quiz cadastradas no banco com suporte a filtros e busca."""
+    """Retorna perguntas globais do sistema + perguntas privadas do assinante."""
+    owner_id = get_tenant_owner_id(current_user)
     query = db.query(QuizQuestion)
+    if owner_id is not None:
+        query = query.filter(or_(QuizQuestion.owner_id.is_(None), QuizQuestion.owner_id == owner_id))
     if q:
         query = query.filter(QuizQuestion.question.ilike(f"%{q.strip()}%"))
     if category:
@@ -600,12 +641,15 @@ def list_quiz_questions(
 def create_quiz_question(
     payload: QuizQuestionCreate,
     db: Session = Depends(get_db),
+    current_user: PrincipalUser = Depends(require_active_subscription),
 ):
     """
     Cria uma nova questão de quiz manual contendo enunciado, exatamente 4 alternativas
     e o índice da resposta correta (0 a 3).
     """
+    owner_id = get_tenant_owner_id(current_user)
     question = QuizQuestion(
+        owner_id=owner_id,
         question=payload.question.strip(),
         options=payload.options,
         correct_option_index=payload.correct_option_index,
@@ -1089,16 +1133,15 @@ def _sanitize_media_folder(folder: Optional[str]) -> str:
     response_model=MediaUploadResponse,
     summary="Gera URL pré-assinada para upload direto de arquivo de mídia no MinIO",
 )
-def request_media_upload(payload: MediaUploadRequest):
+def request_media_upload(
+    payload: MediaUploadRequest,
+    current_user: PrincipalUser = Depends(require_active_subscription),
+):
     """
     Recebe os metadados do arquivo para upload direto via HTTP PUT no MinIO:
-    - filename: nome original
-    - content_type: MIME type (ex: audio/mpeg, video/mp4)
-    - folder: pasta/categoria de destino (ex: 'nacionais', 'rock', 'geral' ou aninhadas)
-    - file_category: 'audio', 'video' ou 'lyrics'
-
-    Normaliza e higieniza no formato padrão:
-    tracks/{folder}/{file_category}/{uuid}_{sanitized_filename}
+    - Uploads privados de assinantes (SaaS): tenants/{owner_id}/tracks/{folder}/{file_category}/{uuid}_{filename}
+    - Biblioteca pública (superadmin): shared/tracks/{folder}/{file_category}/{uuid}_{filename}
+    - Modo Home local: tracks/{folder}/{file_category}/{uuid}_{filename}
     """
     try:
         sanitized_folder = _sanitize_media_folder(payload.folder)
@@ -1122,7 +1165,16 @@ def request_media_upload(payload: MediaUploadRequest):
             else:
                 category_val = "audio"
 
-        object_key = f"tracks/{sanitized_folder}/{category_val}/{file_uuid}_{clean_filename}"
+        owner_id = get_tenant_owner_id(current_user)
+        is_public = bool(payload.is_public_library and getattr(current_user, "is_superadmin", False))
+        object_key = build_track_object_key(
+            sanitized_folder=sanitized_folder,
+            file_category=category_val,
+            file_uuid=file_uuid,
+            clean_filename=clean_filename,
+            owner_id=owner_id,
+            is_public_library=is_public,
+        )
         expires_minutes = 15
 
         upload_url = minio_service.generate_presigned_upload_url(
@@ -1147,11 +1199,12 @@ def request_media_upload(payload: MediaUploadRequest):
     "/media/confirm-upload",
     response_model=Dict[str, Any],
     status_code=status.HTTP_201_CREATED,
-    summary="Confirma o upload HTTP PUT concluído no MinIO e cataloga na tabela Track do SQLite",
+    summary="Confirma o upload HTTP PUT concluído no MinIO e cataloga na tabela Track",
 )
 async def confirm_media_upload(
     payload: MediaConfirmUploadRequest,
     db: Session = Depends(get_db),
+    current_user: PrincipalUser = Depends(require_active_subscription),
 ):
     """
     Valida a existência do arquivo enviado no MinIO (stat_object).
@@ -1271,7 +1324,14 @@ async def confirm_media_upload(
         track = existing_track
         action = "track_updated"
     else:
+        owner_id = get_tenant_owner_id(current_user)
+        is_public = bool(
+            (payload.is_public_library or payload.object_key.startswith("shared/tracks/"))
+            and getattr(current_user, "is_superadmin", False)
+        )
         track = Track(
+            owner_id=None if is_public else owner_id,
+            is_public_library=is_public,
             title=clean_title,
             artist=clean_artist,
             media_type=media_type_val,
@@ -1297,18 +1357,22 @@ async def confirm_media_upload(
 @router.get(
     "/media/folders",
     response_model=MediaFoldersResponse,
-    summary="Lista as pastas/prefixos de mídias já existentes no MinIO e catalogadas no SQLite",
+    summary="Lista as pastas/prefixos de mídias já existentes no MinIO e catalogadas no banco",
 )
-def list_media_folders(db: Session = Depends(get_db)):
+def list_media_folders(
+    db: Session = Depends(get_db),
+    current_user: PrincipalUser = Depends(require_active_subscription),
+):
     """
-    Retorna as pastas/prefixos catalogadas no banco SQLite e no MinIO
-    para que o usuário possa selecionar uma pasta existente ou digitar um novo nome.
+    Retorna as pastas/prefixos catalogadas no banco e no MinIO
+    (isoladas pelo prefixo do tenant + biblioteca pública).
     """
+    owner_id = get_tenant_owner_id(current_user)
     folders_set = {"geral", "nacionais", "internacionais", "rock"}
 
-    # 1. Pastas já catalogadas no SQLite
+    # 1. Pastas já catalogadas no banco
     try:
-        tracks = db.query(Track).all()
+        tracks = _apply_track_catalog_filter(db.query(Track), owner_id).all()
         for t in tracks:
             path = (t.media_path_or_url or "").strip()
             if "tracks/" in path:
@@ -1319,12 +1383,14 @@ def list_media_folders(db: Session = Depends(get_db)):
     except Exception:
         pass
 
-    # 2. Pastas existentes no bucket do MinIO
+    # 2. Pastas existentes no bucket do MinIO (tenant + shared)
     try:
-        minio_folders = minio_service.list_folders(prefix="tracks/")
-        for f in minio_folders:
-            if f:
-                folders_set.add(f)
+        tenant_prefix = get_track_storage_prefix(owner_id=owner_id, is_public_library=False)
+        for prefix in {tenant_prefix, "shared/tracks/"}:
+            minio_folders = minio_service.list_folders(prefix=prefix)
+            for f in minio_folders:
+                if f:
+                    folders_set.add(f)
     except Exception:
         pass
 

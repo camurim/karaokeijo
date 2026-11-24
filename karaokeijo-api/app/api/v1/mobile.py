@@ -1,5 +1,6 @@
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Query, status
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from app.api.deps import get_current_participant, get_db
 from app.models.models import GameState, MediaType, Participant, QuizQuestion, Track
@@ -39,10 +40,27 @@ def list_available_tracks(
     q: Optional[str] = Query(None, description="Busca por título ou artista"),
     media_type: Optional[MediaType] = None,
     db: Session = Depends(get_db),
-    _: Participant = Depends(get_current_participant),
+    current_participant: Participant = Depends(get_current_participant),
 ):
-    """Lista as músicas disponíveis para o participante adicionar à sua fila."""
+    """
+    Lista o catálogo híbrido disponível para o participante:
+    (Músicas Públicas Licenciadas) + (Músicas Privadas do Assinante da festa).
+    """
     query = db.query(Track)
+    if current_participant.owner_id is not None:
+        query = query.filter(
+            or_(
+                Track.is_public_library == True,
+                Track.owner_id == current_participant.owner_id,
+            )
+        )
+    else:
+        query = query.filter(
+            or_(
+                Track.is_public_library == True,
+                Track.owner_id.is_(None),
+            )
+        )
     if q:
         search_filter = f"%{q.strip()}%"
         query = query.filter((Track.title.ilike(search_filter)) | (Track.artist.ilike(search_filter)))

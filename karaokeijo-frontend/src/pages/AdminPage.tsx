@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Tv, Smartphone, QrCode, Music, Trophy, HelpCircle, UploadCloud } from 'lucide-react';
+import { Tv, Smartphone, QrCode, Music, Trophy, HelpCircle, UploadCloud, CreditCard, LogOut, Lock } from 'lucide-react';
 import { MatchControlSection } from '../components/admin/MatchControlSection';
 import { ParticipantManagerSection } from '../components/admin/ParticipantManagerSection';
 import { TrackManagerSection } from '../components/admin/TrackManagerSection';
@@ -7,12 +7,19 @@ import { QuizManagerSection } from '../components/admin/QuizManagerSection';
 import { QRCodeModal } from '../components/admin/QRCodeModal';
 import { MediaUploadModal } from '../components/admin/MediaUploadModal';
 import { BrandLogo } from '../components/brand/BrandLogo';
+import { SubscriptionBanner } from '../components/billing/SubscriptionBanner';
+import { useAuth } from '../contexts/AuthContext';
 import { useKaraokeWebSocket } from '../hooks/useKaraokeWebSocket';
 import type { Participant } from '../types';
 
 type AdminTab = 'match' | 'quiz' | 'participants' | 'tracks';
 
-export const AdminPage: React.FC = () => {
+interface AdminPageProps {
+  onNavigate?: (path: string) => void;
+}
+
+export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
+  const { appMode, logout, clearHomePin, openCustomerPortal } = useAuth();
   const {
     session,
     gameState,
@@ -25,8 +32,9 @@ export const AdminPage: React.FC = () => {
   } = useKaraokeWebSocket();
 
   const getInitialTab = (): AdminTab => {
-    if (typeof window !== 'undefined' && window.location.pathname.includes('/quiz')) {
-      return 'quiz';
+    if (typeof window !== 'undefined') {
+      if (window.location.pathname.includes('/quiz')) return 'quiz';
+      if (window.location.pathname.includes('/tracks')) return 'tracks';
     }
     return 'match';
   };
@@ -37,6 +45,8 @@ export const AdminPage: React.FC = () => {
     const handlePopState = () => {
       if (window.location.pathname.includes('/quiz')) {
         setActiveTab('quiz');
+      } else if (window.location.pathname.includes('/tracks')) {
+        setActiveTab('tracks');
       } else {
         setActiveTab('match');
       }
@@ -48,7 +58,8 @@ export const AdminPage: React.FC = () => {
 
   const handleTabChange = (tab: AdminTab) => {
     setActiveTab(tab);
-    const newPath = tab === 'quiz' ? '/admin/quiz' : '/admin';
+    const newPath =
+      tab === 'quiz' ? '/admin/quiz' : tab === 'tracks' ? '/admin/tracks' : '/admin';
     window.history.pushState({}, '', newPath);
   };
 
@@ -86,6 +97,9 @@ export const AdminPage: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-brand-bg-deep text-brand-light flex flex-col antialiased">
+      {/* Trial / Grace Period Subscription Banner (SaaS Mode) */}
+      <SubscriptionBanner onRenewClick={() => onNavigate?.('/billing/renew')} />
+
       {/* Top Navbar */}
       <header className="sticky top-0 z-30 w-full px-6 py-4 bg-brand-bg-deep/95 backdrop-blur-xl border-b border-brand-surface flex items-center justify-between">
         <div className="flex items-center gap-3.5">
@@ -128,6 +142,38 @@ export const AdminPage: React.FC = () => {
             <Smartphone className="w-4 h-4 text-brand-orange" />
             <span>Abrir Mobile</span>
           </a>
+
+          {appMode === 'saas' ? (
+            <>
+              <button
+                onClick={() => openCustomerPortal().catch(() => onNavigate?.('/billing/renew'))}
+                className="hidden md:flex items-center gap-1.5 px-3 py-2 rounded-xl bg-brand-surface border border-brand-purple/40 hover:border-brand-yellow/60 text-xs font-bold text-brand-muted hover:text-white transition-colors cursor-pointer"
+                title="Gerenciar assinatura e faturas"
+              >
+                <CreditCard className="w-4 h-4 text-brand-yellow" />
+                <span>Assinatura</span>
+              </button>
+              <button
+                onClick={() => {
+                  logout();
+                  onNavigate?.('/login');
+                }}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-brand-surface border border-brand-purple/40 hover:border-red-400/60 text-xs font-bold text-brand-muted hover:text-red-300 transition-colors cursor-pointer"
+                title="Sair / Trocar Conta"
+              >
+                <LogOut className="w-4 h-4" />
+                <span className="hidden lg:inline">Sair / Trocar Conta</span>
+              </button>
+            </>
+          ) : (
+            <button
+              onClick={clearHomePin}
+              className="p-2 rounded-xl bg-brand-surface border border-brand-purple/40 hover:border-brand-yellow/60 text-brand-muted hover:text-brand-yellow transition-colors cursor-pointer"
+              title="Bloquear painel (exigir PIN novamente)"
+            >
+              <Lock className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </header>
 
@@ -137,11 +183,10 @@ export const AdminPage: React.FC = () => {
         <div className="flex items-center gap-2 border-b border-brand-surface pb-3 overflow-x-auto scrollbar-none">
           <button
             onClick={() => handleTabChange('match')}
-            className={`px-5 py-2.5 rounded-2xl font-black text-xs sm:text-sm flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap ${
-              activeTab === 'match'
-                ? 'bg-gradient-to-r from-brand-yellow to-brand-orange text-brand-bg-deep shadow-lg shadow-brand-yellow/30'
-                : 'bg-brand-surface border border-brand-purple/30 text-brand-muted hover:text-white'
-            }`}
+            className={`px-5 py-2.5 rounded-2xl font-black text-xs sm:text-sm flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap ${activeTab === 'match'
+              ? 'bg-gradient-to-r from-brand-yellow to-brand-orange text-brand-bg-deep shadow-lg shadow-brand-yellow/30'
+              : 'bg-brand-surface border border-brand-purple/30 text-brand-muted hover:text-white'
+              }`}
           >
             <Trophy className="w-4 h-4" />
             <span>Controle da Partida</span>
@@ -149,11 +194,10 @@ export const AdminPage: React.FC = () => {
 
           <button
             onClick={() => handleTabChange('quiz')}
-            className={`px-5 py-2.5 rounded-2xl font-black text-xs sm:text-sm flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap ${
-              activeTab === 'quiz'
-                ? 'bg-gradient-to-r from-brand-yellow to-brand-orange text-brand-bg-deep shadow-lg shadow-brand-yellow/30'
-                : 'bg-brand-surface border border-brand-purple/30 text-brand-muted hover:text-white'
-            }`}
+            className={`px-5 py-2.5 rounded-2xl font-black text-xs sm:text-sm flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap ${activeTab === 'quiz'
+              ? 'bg-gradient-to-r from-brand-yellow to-brand-orange text-brand-bg-deep shadow-lg shadow-brand-yellow/30'
+              : 'bg-brand-surface border border-brand-purple/30 text-brand-muted hover:text-white'
+              }`}
           >
             <HelpCircle className="w-4 h-4" />
             <span>Gestão do Quiz</span>
@@ -161,11 +205,10 @@ export const AdminPage: React.FC = () => {
 
           <button
             onClick={() => handleTabChange('participants')}
-            className={`px-5 py-2.5 rounded-2xl font-black text-xs sm:text-sm flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap ${
-              activeTab === 'participants'
-                ? 'bg-gradient-to-r from-brand-yellow to-brand-orange text-brand-bg-deep shadow-lg shadow-brand-yellow/30'
-                : 'bg-brand-surface border border-brand-purple/30 text-brand-muted hover:text-white'
-            }`}
+            className={`px-5 py-2.5 rounded-2xl font-black text-xs sm:text-sm flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap ${activeTab === 'participants'
+              ? 'bg-gradient-to-r from-brand-yellow to-brand-orange text-brand-bg-deep shadow-lg shadow-brand-yellow/30'
+              : 'bg-brand-surface border border-brand-purple/30 text-brand-muted hover:text-white'
+              }`}
           >
             <QrCode className="w-4 h-4" />
             <span>Participantes & QR Code</span>
@@ -173,11 +216,10 @@ export const AdminPage: React.FC = () => {
 
           <button
             onClick={() => handleTabChange('tracks')}
-            className={`px-5 py-2.5 rounded-2xl font-black text-xs sm:text-sm flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap ${
-              activeTab === 'tracks'
-                ? 'bg-gradient-to-r from-brand-yellow to-brand-orange text-brand-bg-deep shadow-lg shadow-brand-yellow/30'
-                : 'bg-brand-surface border border-brand-purple/30 text-brand-muted hover:text-white'
-            }`}
+            className={`px-5 py-2.5 rounded-2xl font-black text-xs sm:text-sm flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap ${activeTab === 'tracks'
+              ? 'bg-gradient-to-r from-brand-yellow to-brand-orange text-brand-bg-deep shadow-lg shadow-brand-yellow/30'
+              : 'bg-brand-surface border border-brand-purple/30 text-brand-muted hover:text-white'
+              }`}
           >
             <Music className="w-4 h-4" />
             <span>Gerenciar Músicas</span>

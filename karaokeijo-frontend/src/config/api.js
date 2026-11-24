@@ -2,7 +2,12 @@ import axios from 'axios';
 import { isTauri } from '../utils/platform';
 
 export const SERVER_URL_STORAGE_KEY = 'SERVER_URL';
-export const DEFAULT_SERVER_URL = 'http://localhost:8000';
+export const DEFAULT_LOCAL_SERVER_URL = 'http://localhost:8000';
+export const DEFAULT_SAAS_SERVER_URL =
+  import.meta.env?.VITE_API_URL || 'https://api.karaokeijo.com';
+export const DEFAULT_SERVER_URL = DEFAULT_SAAS_SERVER_URL;
+export const PUBLIC_WEB_URL =
+  import.meta.env?.VITE_WEB_URL || 'https://karaokeijo.com';
 export const SERVER_URL_CHANGED_EVENT = 'karaokeijo:server-url-changed';
 
 /**
