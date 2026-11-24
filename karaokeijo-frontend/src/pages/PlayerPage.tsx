@@ -4,6 +4,11 @@ import {
   Minimize2,
   SkipForward,
   QrCode,
+  Settings,
+  Server,
+  X,
+  Check,
+  RotateCcw,
 } from 'lucide-react';
 import { MediaPlayer } from '../components/player/MediaPlayer';
 import { KaraokeLyrics } from '../components/player/KaraokeLyrics';
@@ -16,6 +21,8 @@ import { QuizStage } from '../components/player/QuizStage';
 import { PodiumGameOver } from '../components/player/PodiumGameOver';
 import { BrandLogo, ParticipantAvatar } from '../components/brand/BrandLogo';
 import { useKaraokeWebSocket } from '../hooks/useKaraokeWebSocket';
+import { isTauri, toggleAppFullscreen, isAppFullscreen } from '../utils/platform';
+import { getServerUrl, setServerUrl, DEFAULT_SERVER_URL } from '../config/api';
 
 export const PlayerPage: React.FC = () => {
   const {
@@ -49,24 +56,66 @@ export const PlayerPage: React.FC = () => {
   const [isMuted, setIsMuted] = useState(false);
   const [isQRModalOpen, setIsQRModalOpen] = useState(false);
 
-  // Toggle Fullscreen mode
-  const toggleFullscreen = useCallback(() => {
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen().catch((err) => {
-        console.warn(`Error attempting to enable fullscreen: ${err.message}`);
-      });
-      setIsFullscreen(true);
-    } else {
-      if (document.exitFullscreen) {
-        document.exitFullscreen();
-        setIsFullscreen(false);
-      }
+  // Desktop (Tauri) server configuration modal state
+  const isDesktopApp = isTauri();
+  const [isServerModalOpen, setIsServerModalOpen] = useState(false);
+  const [serverUrlInput, setServerUrlInput] = useState(() => getServerUrl());
+  const [serverSavedFeedback, setServerSavedFeedback] = useState(false);
+
+  // Sync initial fullscreen state (native Tauri window or browser DOM)
+  useEffect(() => {
+    isAppFullscreen()
+      .then(setIsFullscreen)
+      .catch(() => {});
+
+    if (!isDesktopApp) {
+      const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+      document.addEventListener('fullscreenchange', onFsChange);
+      return () => document.removeEventListener('fullscreenchange', onFsChange);
     }
+  }, [isDesktopApp]);
+
+  // Toggle Fullscreen mode (native Tauri window when desktop, DOM API when web)
+  const toggleFullscreen = useCallback(async () => {
+    try {
+      const nextState = await toggleAppFullscreen();
+      setIsFullscreen(nextState);
+    } catch (err) {
+      console.warn('Erro ao alternar tela cheia:', err);
+    }
+  }, []);
+
+  const handleOpenServerModal = useCallback(() => {
+    setServerUrlInput(getServerUrl());
+    setServerSavedFeedback(false);
+    setIsServerModalOpen(true);
+  }, []);
+
+  const handleSaveServerUrl = useCallback((e: React.FormEvent) => {
+    e.preventDefault();
+    const effective = setServerUrl(serverUrlInput);
+    setServerUrlInput(effective);
+    setServerSavedFeedback(true);
+    setTimeout(() => {
+      setServerSavedFeedback(false);
+      setIsServerModalOpen(false);
+    }, 600);
+  }, [serverUrlInput]);
+
+  const handleResetServerUrl = useCallback(() => {
+    const effective = setServerUrl('');
+    setServerUrlInput(effective);
   }, []);
 
   // Keyboard Shortcuts for TV / Host convenience
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'F11') {
+        e.preventDefault();
+        toggleFullscreen();
+        return;
+      }
+
       if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) {
         return;
       }
@@ -158,7 +207,7 @@ export const PlayerPage: React.FC = () => {
         <button
           onClick={toggleFullscreen}
           className="p-3 rounded-2xl bg-[#452472]/90 hover:bg-[#532B87] border border-[#B438DE]/40 text-white transition-transform active:scale-95 cursor-pointer shadow-lg hover:border-brand-yellow/50"
-          title={isFullscreen ? 'Sair da Tela Cheia (F)' : 'Tela Cheia (F)'}
+          title={isFullscreen ? 'Sair da Tela Cheia (F / F11)' : 'Tela Cheia (F / F11)'}
         >
           {isFullscreen ? <Minimize2 className="w-5 h-5" /> : <Maximize2 className="w-5 h-5" />}
         </button>
@@ -277,7 +326,18 @@ export const PlayerPage: React.FC = () => {
         /* 5. ESTADO: IDLE / AGUARDANDO (Splash Screen Inicial)                     */
         /* ========================================================================= */
         <div className="relative z-10 w-full h-full flex flex-col items-center justify-center text-center p-8">
-          <div className="p-10 md:p-14 rounded-3xl bg-[#452472] backdrop-blur-2xl max-w-2xl flex flex-col items-center gap-6 border-3 border-brand-yellow/60 box-glow-yellow shadow-2xl animate-in zoom-in-95 duration-400">
+          <div className="relative p-10 md:p-14 rounded-3xl bg-[#452472] backdrop-blur-2xl max-w-2xl flex flex-col items-center gap-6 border-3 border-brand-yellow/60 box-glow-yellow shadow-2xl animate-in zoom-in-95 duration-400">
+            {/* Discreet Server IP Settings Button (Desktop / Tauri only) */}
+            {isDesktopApp && (
+              <button
+                onClick={handleOpenServerModal}
+                className="absolute top-4 right-4 p-2 rounded-xl bg-[#351A5A]/70 hover:bg-[#532B87] border border-[#B438DE]/30 text-brand-muted hover:text-brand-yellow transition-all opacity-60 hover:opacity-100 cursor-pointer"
+                title={`Configurar endereço do servidor (${getServerUrl()})`}
+              >
+                <Settings className="w-4 h-4" />
+              </button>
+            )}
+
             {/* Animated Brand Logo in Waiting / Idle State */}
             <BrandLogo
               variant="horizontal"
@@ -313,7 +373,7 @@ export const PlayerPage: React.FC = () => {
             </div>
 
             <div className="text-xs text-brand-muted uppercase tracking-widest font-bold pt-2 border-t border-brand-purple/30 w-full">
-              [Q] QR Codes • [N] Chamar Próximo • [Espaço] Play/Pause • [F] Tela Cheia
+              [Q] QR Codes • [N] Chamar Próximo • [Espaço] Play/Pause • [F / F11] Tela Cheia
             </div>
           </div>
         </div>
@@ -341,6 +401,72 @@ export const PlayerPage: React.FC = () => {
         isOpen={isQRModalOpen}
         onClose={() => setIsQRModalOpen(false)}
       />
+
+      {/* DESKTOP SERVER URL SETTINGS MODAL (Tauri only) */}
+      {isDesktopApp && isServerModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#1c0c33]/85 backdrop-blur-md">
+          <div className="relative w-full max-w-md p-6 rounded-3xl bg-[#452472] border-2 border-brand-yellow/50 shadow-2xl text-left">
+            <button
+              onClick={() => setIsServerModalOpen(false)}
+              className="absolute top-4 right-4 p-2 rounded-xl bg-[#351A5A]/80 text-brand-muted hover:text-white transition-colors cursor-pointer"
+              title="Fechar"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            <div className="flex items-center gap-3 mb-4">
+              <div className="p-2.5 rounded-2xl bg-brand-yellow/20 border border-brand-yellow/40 text-brand-yellow">
+                <Server className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-lg font-black text-white">Servidor na Rede Local</h3>
+                <p className="text-xs text-brand-muted">
+                  Configure o IP ou URL da API do Karaokeijo
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleSaveServerUrl} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-brand-yellow mb-1.5">
+                  Endereço do Servidor (SERVER_URL)
+                </label>
+                <input
+                  type="text"
+                  value={serverUrlInput}
+                  onChange={(e) => setServerUrlInput(e.target.value)}
+                  placeholder="http://192.168.0.10:8000"
+                  className="w-full px-4 py-3 rounded-xl bg-[#351A5A] border border-[#B438DE]/50 focus:border-brand-yellow focus:outline-none text-white text-sm font-mono"
+                  autoFocus
+                />
+                <p className="text-[11px] text-brand-muted mt-1.5">
+                  Padrão: <span className="font-mono text-white/80">{DEFAULT_SERVER_URL}</span>
+                </p>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={handleResetServerUrl}
+                  className="px-3.5 py-2.5 rounded-xl bg-[#351A5A] hover:bg-[#532B87] border border-[#B438DE]/40 text-brand-muted hover:text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                  title="Restaurar URL padrão"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Padrão</span>
+                </button>
+
+                <button
+                  type="submit"
+                  className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-brand-yellow to-brand-orange hover:from-yellow-400 hover:to-orange-500 text-[#351A5A] text-xs font-black flex items-center gap-1.5 shadow-lg transition-transform active:scale-95 cursor-pointer"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>{serverSavedFeedback ? 'Salvo e Reconectando!' : 'Salvar e Reconectar'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

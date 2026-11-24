@@ -1,0 +1,13 @@
+# Artefatos de compilação Rust e bundles nativos (Linux/Windows/macOS)
+/target
+/gen/schemas
+/WixTools
+
+# Instaladores e símbolos de debug eventualmente gerados/copiados na pasta
+*.AppImage
+*.deb
+*.rpm
+*.msi
+*.exe
+*.dmg
+*.pdb

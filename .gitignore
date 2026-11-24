@@ -1,2 +1,13 @@
 .env
 .env.local
+
+# Tauri v2 / Desktop native builds
+**/src-tauri/target/
+**/src-tauri/gen/schemas/
+**/src-tauri/WixTools/
+*.AppImage
+*.deb
+*.rpm
+*.msi
+*.dmg
+

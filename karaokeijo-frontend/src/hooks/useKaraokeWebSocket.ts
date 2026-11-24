@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
+import { apiUrl, getWsUrl, SERVER_URL_CHANGED_EVENT } from '../config/api';
 import type {
   QueueItemPayload,
   LeaderboardItem,
@@ -77,7 +78,7 @@ export function useKaraokeWebSocket(
   const refreshState = useCallback(async () => {
     try {
       // 1. Fetch session info
-      const sessRes = await fetch('/api/player/session');
+      const sessRes = await fetch(apiUrl('/api/player/session'));
       if (sessRes.ok) {
         const sessData: GameSession = await sessRes.json();
         setSession(sessData);
@@ -87,7 +88,7 @@ export function useKaraokeWebSocket(
       }
 
       // 2. Fetch current track
-      const trackRes = await fetch('/api/player/current-track');
+      const trackRes = await fetch(apiUrl('/api/player/current-track'));
       if (trackRes.ok) {
         const trackData = await trackRes.json();
         if (trackData.status === 'playing' && trackData.track) {
@@ -98,7 +99,7 @@ export function useKaraokeWebSocket(
       }
 
       // 3. Fetch settings & voting options
-      const optRes = await fetch('/api/player/voting-options');
+      const optRes = await fetch(apiUrl('/api/player/voting-options'));
       if (optRes.ok) {
         const optData = await optRes.json();
         setSettings({
@@ -110,14 +111,14 @@ export function useKaraokeWebSocket(
       }
 
       // 4. Fetch leaderboard
-      const lbRes = await fetch('/api/player/leaderboard');
+      const lbRes = await fetch(apiUrl('/api/player/leaderboard'));
       if (lbRes.ok) {
         const lbData = await lbRes.json();
         setLeaderboard(lbData);
       }
 
       // 5. If in quiz state, fetch active question
-      const quizRes = await fetch('/api/player/current-quiz');
+      const quizRes = await fetch(apiUrl('/api/player/current-quiz'));
       if (quizRes.ok) {
         const qData = await quizRes.json();
         if (qData) {
@@ -134,11 +135,10 @@ export function useKaraokeWebSocket(
       return;
     }
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    // Use relative path through Vite proxy, or direct backend port 8000
-    const host = window.location.port === '5173' ? `${window.location.hostname}:8000` : window.location.host;
     const effectiveToken = token || (clientType === 'player' ? 'PLAYER' : '');
-    const wsUrl = `${protocol}//${host}/ws/session?token=${encodeURIComponent(effectiveToken)}&client_type=${clientType}`;
+    const wsUrl = getWsUrl(
+      `/ws/session?token=${encodeURIComponent(effectiveToken)}&client_type=${clientType}`
+    );
 
     const ws = new WebSocket(wsUrl);
     socketRef.current = ws;
@@ -337,7 +337,23 @@ export function useKaraokeWebSocket(
     refreshState();
     connect();
 
+    const handleServerUrlChanged = () => {
+      if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
+      if (pingIntervalRef.current) clearInterval(pingIntervalRef.current);
+      if (socketRef.current) {
+        socketRef.current.onclose = null;
+        socketRef.current.close();
+        socketRef.current = null;
+      }
+      setIsConnected(false);
+      refreshState();
+      connect();
+    };
+
+    window.addEventListener(SERVER_URL_CHANGED_EVENT, handleServerUrlChanged);
+
     return () => {
+      window.removeEventListener(SERVER_URL_CHANGED_EVENT, handleServerUrlChanged);
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
       if (pingIntervalRef.current) clearInterval(pingIntervalRef.current);
       if (socketRef.current) {
@@ -355,7 +371,7 @@ export function useKaraokeWebSocket(
 
   const advanceNextTrack = useCallback(async () => {
     try {
-      const res = await fetch('/api/player/next-track', { method: 'POST' });
+      const res = await fetch(apiUrl('/api/player/next-track'), { method: 'POST' });
       if (res.ok) {
         const data = await res.json();
         if (data.action === 'track_started') {
@@ -375,7 +391,7 @@ export function useKaraokeWebSocket(
   const finishCurrentTrack = useCallback(async () => {
     try {
       // Calls POST /player/track-finished to open scoring state
-      const res = await fetch('/player/track-finished', { method: 'POST' });
+      const res = await fetch(apiUrl('/player/track-finished'), { method: 'POST' });
       if (res.ok) {
         setGameState('scoring_song');
       }
@@ -386,7 +402,7 @@ export function useKaraokeWebSocket(
 
   const closeScoringAndAdvance = useCallback(async () => {
     try {
-      const res = await fetch('/api/player/close-scoring', { method: 'POST' });
+      const res = await fetch(apiUrl('/api/player/close-scoring'), { method: 'POST' });
       if (res.ok) {
         const data = await res.json();
         if (data.status === 'quiz') {
@@ -406,7 +422,7 @@ export function useKaraokeWebSocket(
 
   const finishQuizAndAdvance = useCallback(async () => {
     try {
-      const res = await fetch('/api/player/quiz-finished', { method: 'POST' });
+      const res = await fetch(apiUrl('/api/player/quiz-finished'), { method: 'POST' });
       if (res.ok) {
         const data = await res.json();
         if (data.status === 'game_over') {
@@ -429,7 +445,7 @@ export function useKaraokeWebSocket(
         total_songs_limit: session?.total_songs_limit || 5,
         selection_mode: session?.selection_mode || 'random',
       };
-      await fetch('/api/player/session?reset_scores=true', {
+      await fetch(apiUrl('/api/player/session?reset_scores=true'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),

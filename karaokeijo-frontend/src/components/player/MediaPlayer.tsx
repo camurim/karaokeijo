@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import ReactPlayer from 'react-player';
 import { Play, Pause, Volume2, VolumeX, Disc3, Radio, Music } from 'lucide-react';
+import { resolveMediaUrl } from '../../config/api';
 import type { Track } from '../../types';
 
 interface MediaPlayerProps {
@@ -36,11 +37,11 @@ export const MediaPlayer: React.FC<MediaPlayerProps> = ({
       const parts = raw.split('karaokeijo-media/');
       if (parts.length > 1) {
         const sub = parts[parts.length - 1].split('?')[0].replace(/^\/+/, '');
-        return `/karaokeijo-media/${sub}`;
+        return resolveMediaUrl(`/karaokeijo-media/${sub}`);
       }
     }
     if (raw.startsWith('http://') || raw.startsWith('https://') || raw.startsWith('data:')) return raw;
-    return `/karaokeijo-media/${raw.replace(/^\/+/, '')}`;
+    return resolveMediaUrl(`/karaokeijo-media/${raw.replace(/^\/+/, '')}`);
   };
 
   const rawMediaUrl = track.media_url || track.streaming_url || track.media_path_or_url || '';

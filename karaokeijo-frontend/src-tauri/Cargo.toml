@@ -1,0 +1,21 @@
+[package]
+name = "karaokeijo"
+version = "1.0.0"
+description = "Karaokeijo Desktop Player"
+authors = ["Karaokeijo Team"]
+edition = "2021"
+
+[lib]
+name = "karaokeijo_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "2.0"
