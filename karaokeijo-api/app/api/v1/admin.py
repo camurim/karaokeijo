@@ -1081,6 +1081,9 @@ def _sanitize_media_folder(folder: Optional[str]) -> str:
         clean_s = re.sub(r"[^a-zA-Z0-9_\-.]", "_", seg).strip("._-")
         if clean_s:
             clean_segments.append(clean_s)
+    # Remove prefixo 'tracks' caso já venha incluído na pasta (evita tracks/tracks/...)
+    if clean_segments and clean_segments[0].lower() == "tracks":
+        clean_segments = clean_segments[1:]
     return "/".join(clean_segments) if clean_segments else "geral"
 
 

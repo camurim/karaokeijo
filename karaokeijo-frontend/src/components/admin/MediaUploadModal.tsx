@@ -263,13 +263,21 @@ export const MediaUploadModal: React.FC<MediaUploadModalProps> = ({
     }
   };
 
-  // Fix internal docker host in presigned URL if frontend runs on host browser
+  // Normaliza a URL pré-assinada do MinIO para passar pelo proxy reverso do frontend.
+  // Isso garante que o cabeçalho 'Host: minio:9000' assinado pelo AWS SigV4 seja entregue
+  // intacto ao MinIO via Nginx/Vite, evitando o erro HTTP 403 (SignatureDoesNotMatch).
   const normalizeUploadUrl = (url: string) => {
-    if (url.includes('//minio:9000')) {
-      const host = window.location.hostname || 'localhost';
-      return url.replace('//minio:9000', `//${host}:9000`);
+    try {
+      const parsed = new URL(url, window.location.href);
+      return parsed.pathname + parsed.search;
+    } catch {
+      const marker = '/karaokeijo-media/';
+      const index = url.indexOf(marker);
+      if (index !== -1) {
+        return url.substring(index);
+      }
+      return url;
     }
-    return url;
   };
 
   // Upload flow execution

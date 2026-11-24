@@ -19,6 +19,13 @@ export default defineConfig({
         target: 'ws://localhost:8000',
         ws: true,
       },
+      '/karaokeijo-media': {
+        target: 'http://localhost:9000',
+        changeOrigin: false,
+        headers: {
+          Host: 'minio:9000',
+        },
+      },
     },
   },
 })
