@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Loader2, ArrowRight, Sparkles, RefreshCw } from 'lucide-react';
 import { BrandLogo } from '../components/brand/BrandLogo';
+import { DesktopDownloadCard } from '../components/billing/DesktopDownloadCard';
 import { useAuth } from '../contexts/AuthContext';
 
 interface CheckoutSuccessPageProps {
@@ -39,7 +40,7 @@ export const CheckoutSuccessPage: React.FC<CheckoutSuccessPageProps> = ({ onNavi
     <div className="min-h-screen bg-[#311752] text-[#F8F5FE] flex items-center justify-center p-4 relative overflow-hidden">
       <div className="absolute top-1/4 left-1/3 w-96 h-96 bg-[#FFC800]/15 rounded-full blur-[150px] pointer-events-none" />
 
-      <div className="relative z-10 w-full max-w-lg p-8 sm:p-10 rounded-3xl bg-[#43226D] border-2 border-[#FFC800]/60 box-glow-yellow shadow-2xl text-center flex flex-col items-center gap-5">
+      <div className="relative z-10 w-full max-w-2xl p-7 sm:p-10 rounded-3xl bg-[#43226D] border-2 border-[#FFC800]/60 box-glow-yellow shadow-2xl text-center flex flex-col items-center gap-5">
         <BrandLogo variant="icon" className="w-16 h-16 border-2 border-[#FFC800] shadow-lg" />
 
         {confirmed ? (
@@ -53,7 +54,7 @@ export const CheckoutSuccessPage: React.FC<CheckoutSuccessPageProps> = ({ onNavi
               </span>
               <h1 className="text-3xl font-black text-white">Pagamento Confirmado! 🎉</h1>
               <p className="text-sm text-[#E2D9F3]">
-                Seu acesso completo ao Karaokeijo já está liberado. Prepare o microfone e comece o show!
+                Seu acesso completo ao Karaokeijo já está liberado na Web e no App Desktop. Prepare o microfone e comece o show!
               </p>
             </div>
             <button
@@ -63,6 +64,13 @@ export const CheckoutSuccessPage: React.FC<CheckoutSuccessPageProps> = ({ onNavi
               <span>Acessar Meu Painel Agora</span>
               <ArrowRight className="w-5 h-5 stroke-[2.6]" />
             </button>
+            <div className="w-full pt-2 text-left">
+              <DesktopDownloadCard
+                compact
+                title="Baixar Interface Desktop (Windows / Linux)"
+                subtitle="Use na TV/projetor com autoplay nativo ou continue no navegador Web."
+              />
+            </div>
           </>
         ) : !isAuthenticated ? (
           <>

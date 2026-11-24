@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Tv, Smartphone, QrCode, Music, Trophy, HelpCircle, UploadCloud, CreditCard, LogOut, Lock } from 'lucide-react';
+import { Tv, Smartphone, QrCode, Music, Trophy, HelpCircle, UploadCloud, CreditCard, LogOut, Lock, Download, X } from 'lucide-react';
 import { MatchControlSection } from '../components/admin/MatchControlSection';
 import { ParticipantManagerSection } from '../components/admin/ParticipantManagerSection';
 import { TrackManagerSection } from '../components/admin/TrackManagerSection';
@@ -8,7 +8,9 @@ import { QRCodeModal } from '../components/admin/QRCodeModal';
 import { MediaUploadModal } from '../components/admin/MediaUploadModal';
 import { BrandLogo } from '../components/brand/BrandLogo';
 import { SubscriptionBanner } from '../components/billing/SubscriptionBanner';
+import { DesktopDownloadCard } from '../components/billing/DesktopDownloadCard';
 import { useAuth } from '../contexts/AuthContext';
+import { isTauri } from '../utils/platform';
 import { useKaraokeWebSocket } from '../hooks/useKaraokeWebSocket';
 import type { Participant } from '../types';
 
@@ -71,6 +73,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
 
   // Media Direct Upload Modal State
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
+  // Desktop App Download Modal State (Web only)
+  const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
+  const isDesktopApp = isTauri();
 
   const handleShowQRCode = (participant: Participant, url: string, qrBase64: string) => {
     setSelectedParticipant(participant);
@@ -142,6 +147,17 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
             <Smartphone className="w-4 h-4 text-brand-orange" />
             <span>Abrir Mobile</span>
           </a>
+
+          {!isDesktopApp && (
+            <button
+              onClick={() => setIsDownloadModalOpen(true)}
+              className="hidden md:flex items-center gap-1.5 px-3 py-2 rounded-xl bg-brand-surface border border-[#FFC800]/40 hover:border-[#FFC800] text-xs font-bold text-[#FFC800] transition-colors cursor-pointer"
+              title="Baixar App Desktop (Windows / Linux)"
+            >
+              <Download className="w-4 h-4" />
+              <span>App Desktop</span>
+            </button>
+          )}
 
           {appMode === 'saas' ? (
             <>
@@ -268,6 +284,22 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
           setActiveTab('tracks');
         }}
       />
+
+      {/* Desktop App Download Modal (Windows / Linux) */}
+      {isDownloadModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+          <div className="relative w-full max-w-3xl">
+            <button
+              onClick={() => setIsDownloadModalOpen(false)}
+              className="absolute top-4 right-4 z-10 p-2 rounded-xl bg-[#311752] text-[#E2D9F3] hover:text-white cursor-pointer"
+              title="Fechar"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <DesktopDownloadCard />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

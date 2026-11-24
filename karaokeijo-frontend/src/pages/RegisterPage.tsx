@@ -1,7 +1,21 @@
 import React, { useState } from 'react';
-import { UserPlus, User, Mail, Lock, ArrowLeft, Loader2, AlertCircle, Sparkles } from 'lucide-react';
+import {
+  UserPlus,
+  User,
+  Mail,
+  Lock,
+  ArrowLeft,
+  Loader2,
+  AlertCircle,
+  Sparkles,
+  CheckCircle2,
+  Globe,
+  ArrowRight,
+} from 'lucide-react';
 import { BrandLogo } from '../components/brand/BrandLogo';
+import { DesktopDownloadCard } from '../components/billing/DesktopDownloadCard';
 import { useAuth } from '../contexts/AuthContext';
+import type { AuthUser } from '../types';
 
 interface RegisterPageProps {
   onNavigate: (path: string) => void;
@@ -15,6 +29,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({ onNavigate }) => {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [registeredUser, setRegisteredUser] = useState<AuthUser | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -39,14 +54,61 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({ onNavigate }) => {
 
     setIsSubmitting(true);
     try {
-      await register(fullName, email, password);
-      onNavigate('/admin');
+      const createdUser = await register(fullName, email, password);
+      setRegisteredUser(createdUser);
     } catch (err: any) {
       setError(err?.message || 'Não foi possível concluir o cadastro.');
     } finally {
       setIsSubmitting(false);
     }
   };
+
+  // Etapa pós-cadastro: oferece uso imediato na Web ou download da interface Desktop (Windows / Linux)
+  if (registeredUser) {
+    return (
+      <div className="min-h-screen bg-[#311752] text-[#F8F5FE] flex flex-col items-center justify-center p-4 py-10 relative overflow-hidden">
+        <div className="absolute -top-24 left-1/4 w-96 h-96 bg-[#B438DE]/20 rounded-full blur-[130px] pointer-events-none" />
+        <div className="absolute -bottom-24 right-1/4 w-96 h-96 bg-[#FFC800]/15 rounded-full blur-[130px] pointer-events-none" />
+
+        <div className="relative z-10 w-full max-w-3xl space-y-6">
+          <div className="p-7 sm:p-8 rounded-3xl bg-[#43226D] border-2 border-emerald-400/50 shadow-2xl text-center flex flex-col items-center gap-4">
+            <div className="w-16 h-16 rounded-full bg-emerald-500/20 border-2 border-emerald-400 flex items-center justify-center">
+              <CheckCircle2 className="w-9 h-9 text-emerald-400" />
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#311752] border border-[#FFC800]/40 text-[#FFC800] text-xs font-black uppercase tracking-wider">
+                <Sparkles className="w-3.5 h-3.5" /> Período Promocional Ativo • {registeredUser.days_remaining || 3} Dias Grátis
+              </span>
+              <h1 className="text-2xl sm:text-3xl font-black text-white">
+                Bem-vindo(a), {registeredUser.full_name}! 🎉
+              </h1>
+              <p className="text-sm text-[#E2D9F3] max-w-xl mx-auto">
+                Sua conta já está liberada! Você pode começar agora mesmo pelo navegador Web ou baixar
+                a interface Desktop nativa (Windows / Linux) usando o mesmo e-mail e senha.
+              </p>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-3 w-full max-w-md pt-2">
+              <button
+                onClick={() => onNavigate('/admin')}
+                className="w-full sm:flex-1 py-3.5 px-5 rounded-2xl bg-gradient-to-r from-[#FFC800] to-[#FF8400] hover:brightness-110 text-[#311752] font-black text-sm shadow-xl shadow-[#FFC800]/25 flex items-center justify-center gap-2 transition-transform active:scale-95 cursor-pointer"
+              >
+                <Globe className="w-4 h-4 stroke-[2.5]" />
+                <span>Usar na Web Agora</span>
+                <ArrowRight className="w-4 h-4 stroke-[2.5]" />
+              </button>
+            </div>
+          </div>
+
+          <DesktopDownloadCard
+            title="Prefere o App Desktop? Baixe para Windows ou Linux"
+            subtitle="Ideal para conectar na TV/projetor sem bloqueios de autoplay. Após instalar, entre com o e-mail e senha que você acabou de cadastrar."
+          />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#311752] text-[#F8F5FE] flex flex-col items-center justify-center p-4 relative overflow-hidden">

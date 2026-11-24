@@ -15,6 +15,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { BrandLogo } from '../components/brand/BrandLogo';
+import { DesktopDownloadCard } from '../components/billing/DesktopDownloadCard';
 import { useAuth } from '../contexts/AuthContext';
 import { apiUrl } from '../config/api';
 import type { BillingPlan } from '../types';
@@ -342,6 +343,16 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
           </div>
         </div>
       </section>
+
+      {/* DOWNLOAD DESKTOP SECTION (liberado imediatamente para usuários cadastrados: trial ou pagantes) */}
+      {isAuthenticated && user && user.subscription_status !== 'expired' && (
+        <section id="download" className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 pb-8">
+          <DesktopDownloadCard
+            title={`Olá, ${user.full_name}! Baixe a interface Desktop ou use na Web`}
+            subtitle="Seu acesso já está liberado tanto no período promocional quanto nos planos pagos. Escolha Windows ou Linux para instalar o Player nativo."
+          />
+        </section>
+      )}
 
       {/* FEATURES SECTION */}
       <section id="recursos" className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 py-16">
